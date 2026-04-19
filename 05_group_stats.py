@@ -11,9 +11,8 @@ Model (per state, per measure):
   - Sex:       Female vs Male (reference = Female)
   - Group:Sex: interaction — does the HC/EA difference vary by Sex?
 
-t-tests extracted for Group, Sex, and Group:Sex. FDR correction (Benjamini-
-Hochberg) within each effect × measure family. If nothing survives FDR, the
-summary falls back to reporting uncorrected p < 0.05 findings.
+t-tests extracted for Group, Sex, and Group:Sex. Significance threshold:
+uncorrected p < 0.05 (no multiple-comparison correction applied).
 
 Entropy pre-processing: subjects with |MAD-z| > 3.5 are excluded from the
 entropy analysis and flagged in the report (numerical blowup in near-singular
@@ -44,7 +43,6 @@ Outputs (all in Results/):
 import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
-from statsmodels.stats.multitest import multipletests
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -55,8 +53,7 @@ HMM_FILE    = "Results/hmm_results.npz"
 META_FILE   = "Results/time_series_task_meta.npz"
 COVARS_FILE = "Covars.csv"
 RESULTS_DIR = "Results"
-ALPHA       = 0.05          # FDR threshold
-NOMINAL     = 0.05          # uncorrected fallback threshold
+ALPHA       = 0.05          # uncorrected p threshold
 OUTLIER_Z   = 3.5           # MAD-z cutoff for entropy outlier exclusion
 CONDITIONS  = [
     "FearCue", "FearImage",
@@ -82,11 +79,6 @@ _FORMULA = (
 
 # ── Statistical helpers ───────────────────────────────────────────────────────
 
-def fdr_bh(pvals):
-    _, q, _, _ = multipletests(pvals, method="fdr_bh")
-    return q
-
-
 def mad_zscore(x):
     """Robust Z-score: (x - median) / (1.4826 * MAD)."""
     med = np.nanmedian(x)
@@ -98,9 +90,8 @@ def run_glm_per_state(arr_raw, df_subj):
     """
     Fit OLS per state, extract t/p/beta for Group, Sex, Group:Sex.
     NaN subjects dropped per state independently.
-    FDR corrected within each effect across states.
 
-    Returns {effect: DataFrame(State, beta, t, p, q_fdr)}.
+    Returns {effect: DataFrame(State, beta, t, p)}.
     """
     K = arr_raw.shape[1]
     records = {e: [] for e in _PARAM}
@@ -131,15 +122,7 @@ def run_glm_per_state(arr_raw, df_subj):
             for e in _PARAM:
                 records[e].append(dict(State=st, beta=np.nan, t=np.nan, p=np.nan))
 
-    out = {}
-    for e, recs in records.items():
-        df_e = pd.DataFrame(recs)
-        valid_p = df_e["p"].notna()
-        df_e["q_fdr"] = np.nan
-        if valid_p.sum() > 0:
-            df_e.loc[valid_p, "q_fdr"] = fdr_bh(df_e.loc[valid_p, "p"].values)
-        out[e] = df_e
-    return out
+    return {e: pd.DataFrame(recs) for e, recs in records.items()}
 
 
 def cell_means(arr_raw, df_subj, st):
@@ -162,50 +145,37 @@ def save_glm_csv(glm_results, arr_raw, df_subj, state_labels, filepath):
             cm = cell_means(arr_raw, df_subj, st)
             rows.append({"Effect": eff, "State": state_labels[st],
                          "beta": row.beta, "t": row.t,
-                         "p": row.p, "q_fdr": row.q_fdr, **cm})
+                         "p": row.p, **cm})
     pd.DataFrame(rows).to_csv(filepath, index=False)
     print(f"  Saved {filepath}")
 
 
 def collect_results(glm_results, arr_raw, df_subj, state_labels, measure):
     """
-    Print per-effect results and return (fdr_rows, nominal_rows) for summary.
-    fdr_rows: q_fdr < ALPHA
-    nominal_rows: p < NOMINAL but q_fdr >= ALPHA (or q_fdr is NaN)
+    Print per-effect results and return sig_rows (p < ALPHA) for summary.
     """
-    fdr_rows = []
-    nom_rows = []
+    sig_rows = []
 
     for eff, df_e in glm_results.items():
-        n_valid = df_e["q_fdr"].notna().sum()
-        sig_fdr = df_e[df_e["q_fdr"].notna() & (df_e["q_fdr"] < ALPHA)]
-        sig_nom = df_e[
-            df_e["p"].notna() & (df_e["p"] < NOMINAL) &
-            ~(df_e["q_fdr"].notna() & (df_e["q_fdr"] < ALPHA))
-        ]
-        print(f"  {measure} — {eff}: "
-              f"{len(sig_fdr)}/{n_valid} FDR-significant, "
-              f"{len(sig_nom)} nominally significant (p<{NOMINAL})")
+        n_valid = df_e["p"].notna().sum()
+        sig_df  = df_e[df_e["p"].notna() & (df_e["p"] < ALPHA)]
+        print(f"  {measure} — {eff}: {len(sig_df)}/{n_valid} significant (p<{ALPHA})")
 
-        for target_list, sig_df in [(fdr_rows, sig_fdr), (nom_rows, sig_nom)]:
-            for _, row in sig_df.iterrows():
-                st = int(row["State"])
-                cm = cell_means(arr_raw, df_subj, st)
-                print(f"    {'[FDR]' if target_list is fdr_rows else '[nom]'} "
-                      f"{state_labels[st]}: "
-                      f"β={row.beta:+.4f}  t={row.t:+.3f}  "
-                      f"p={row.p:.4f}  q={row.q_fdr:.4f}  |  "
-                      f"HC_F={cm['mean_HC_Female']:.3f}  HC_M={cm['mean_HC_Male']:.3f}  "
-                      f"EA_F={cm['mean_EA_Female']:.3f}  EA_M={cm['mean_EA_Male']:.3f}")
-                target_list.append({
-                    "Measure": measure, "Effect": eff,
-                    "State": state_labels[st],
-                    "beta": row.beta, "t": row.t,
-                    "p": row.p, "q_fdr": row.q_fdr,
-                    **cm,
-                })
+        for _, row in sig_df.iterrows():
+            st = int(row["State"])
+            cm = cell_means(arr_raw, df_subj, st)
+            print(f"    {state_labels[st]}: "
+                  f"β={row.beta:+.4f}  t={row.t:+.3f}  p={row.p:.4f}  |  "
+                  f"HC_F={cm['mean_HC_Female']:.3f}  HC_M={cm['mean_HC_Male']:.3f}  "
+                  f"EA_F={cm['mean_EA_Female']:.3f}  EA_M={cm['mean_EA_Male']:.3f}")
+            sig_rows.append({
+                "Measure": measure, "Effect": eff,
+                "State": state_labels[st],
+                "beta": row.beta, "t": row.t, "p": row.p,
+                **cm,
+            })
 
-    return fdr_rows, nom_rows
+    return sig_rows
 
 
 # ── Plotting helpers ──────────────────────────────────────────────────────────
@@ -220,10 +190,10 @@ _BOX_ORDER   = ["HC\nFemale", "HC\nMale", "EA\nFemale", "EA\nMale"]
 _BOX_PALETTE = {f"{g}\n{s}": _COLORS[(g, s)] for g, s in _COLORS}
 
 
-def _stars(q):
-    if pd.isna(q):
+def _stars(p):
+    if pd.isna(p):
         return ""
-    return "***" if q < 0.001 else "**" if q < 0.01 else "*" if q < 0.05 else ""
+    return "***" if p < 0.001 else "**" if p < 0.01 else "*" if p < 0.05 else ""
 
 
 def boxplot_2x2_states(arr_raw, df_subj, state_labels, ylabel, title, outpath, glm_results):
@@ -257,8 +227,8 @@ def boxplot_2x2_states(arr_raw, df_subj, state_labels, ylabel, title, outpath, g
 
         sig_parts = []
         for eff in ["Group", "Sex", "Group:Sex"]:
-            q = glm_results[eff].loc[glm_results[eff]["State"] == i, "q_fdr"].iloc[0]
-            s = _stars(q)
+            p = glm_results[eff].loc[glm_results[eff]["State"] == i, "p"].iloc[0]
+            s = _stars(p)
             if s:
                 sig_parts.append(f"{eff}{s}")
         subtitle = f"\n{', '.join(sig_parts)}" if sig_parts else ""
@@ -322,16 +292,13 @@ n_f  = (df_subj["Sex"] == "Female").sum()
 print(f"  {len(df_subj)} subjects:  HC={n_hc}  EA={n_ea}  |  Male={n_m}  Female={n_f}")
 print(f"  Model: y ~ Age + Group + Sex + Group:Sex  (ref: HC, Female)\n")
 
-all_fdr_rows = []   # FDR-significant across all measures
-all_nom_rows = []   # nominally significant (fallback)
+all_sig_rows = []   # uncorrected p < ALPHA across all measures
 
 # ── Overall OCR ───────────────────────────────────────────────────────────────
 print("=== Overall OCR ===")
 ocr_raw = r["ocr"][pipe_idx]
 ocr_glm = run_glm_per_state(ocr_raw, df_subj)
-fdr, nom = collect_results(ocr_glm, ocr_raw, df_subj, state_labels, "OCR_overall")
-all_fdr_rows += fdr
-all_nom_rows += nom
+all_sig_rows += collect_results(ocr_glm, ocr_raw, df_subj, state_labels, "OCR_overall")
 save_glm_csv(ocr_glm, ocr_raw, df_subj, state_labels,
              f"{RESULTS_DIR}/group_stats_ocr.csv")
 boxplot_2x2_states(ocr_raw, df_subj, state_labels, "OCR",
@@ -348,9 +315,7 @@ tstat_heatmap(
 print("\n=== Dwell Times ===")
 dwell_raw = r["dwell_times"][pipe_idx]
 dwell_glm = run_glm_per_state(dwell_raw, df_subj)
-fdr, nom = collect_results(dwell_glm, dwell_raw, df_subj, state_labels, "Dwell")
-all_fdr_rows += fdr
-all_nom_rows += nom
+all_sig_rows += collect_results(dwell_glm, dwell_raw, df_subj, state_labels, "Dwell")
 save_glm_csv(dwell_glm, dwell_raw, df_subj, state_labels,
              f"{RESULTS_DIR}/group_stats_dwell.csv")
 boxplot_2x2_states(dwell_raw, df_subj, state_labels, "Mean dwell (TRs)",
@@ -379,9 +344,7 @@ if len(ent_outliers) > 0:
 
 ent_arr = ent_raw.reshape(-1, 1)
 ent_glm = run_glm_per_state(ent_arr, df_subj)
-fdr, nom = collect_results(ent_glm, ent_arr, df_subj, ["Entropy"], "Entropy")
-all_fdr_rows += fdr
-all_nom_rows += nom
+all_sig_rows += collect_results(ent_glm, ent_arr, df_subj, ["Entropy"], "Entropy")
 save_glm_csv(ent_glm, ent_arr, df_subj, ["Entropy"],
              f"{RESULTS_DIR}/group_stats_entropy.csv")
 
@@ -398,8 +361,8 @@ sns.boxplot(data=pd.DataFrame(rows_e), x="label", y="value",
             order=_BOX_ORDER, palette=_BOX_PALETTE,
             ax=ax_e, width=0.55, linewidth=1.0,
             flierprops=dict(marker="o", markersize=3, alpha=0.5))
-sig_ent = [f"{e}{_stars(ent_glm[e]['q_fdr'].iloc[0])}"
-           for e in _PARAM if _stars(ent_glm[e]["q_fdr"].iloc[0])]
+sig_ent = [f"{e}{_stars(ent_glm[e]['p'].iloc[0])}"
+           for e in _PARAM if _stars(ent_glm[e]["p"].iloc[0])]
 subtitle  = f"\n{', '.join(sig_ent)}" if sig_ent else ""
 excl_note = f"\n(n={len(ent_outliers)} outlier(s) excluded)" if ent_outliers.size else ""
 ax_e.set_title(f"Trajectory Entropy{subtitle}{excl_note}", fontsize=10)
@@ -425,9 +388,7 @@ for ci, cond in enumerate(CONDITIONS):
     for e in _PARAM:
         t_cond[e][ci] = glm_c[e]["t"].values
 
-    fdr_c, nom_c = collect_results(glm_c, arr_c, df_subj, state_labels, f"OCR_{cond}")
-    all_fdr_rows += fdr_c
-    all_nom_rows += nom_c
+    all_sig_rows += collect_results(glm_c, arr_c, df_subj, state_labels, f"OCR_{cond}")
 
     for eff, df_e in glm_c.items():
         for _, row in df_e.iterrows():
@@ -437,7 +398,7 @@ for ci, cond in enumerate(CONDITIONS):
                 "Condition": cond, "Effect": eff,
                 "State": state_labels[st],
                 "beta": row.beta, "t": row.t,
-                "p": row.p, "q_fdr": row.q_fdr,
+                "p": row.p,
                 **cm,
             })
 
@@ -458,12 +419,8 @@ for e in _PARAM:
 # ── Summary files ─────────────────────────────────────────────────────────────
 print("\n=== Summary ===")
 
-# Decide whether to report FDR or fall back to nominal
-using_fdr     = len(all_fdr_rows) > 0
-summary_rows  = all_fdr_rows if using_fdr else all_nom_rows
-threshold_str = f"FDR q < {ALPHA}" if using_fdr else f"uncorrected p < {NOMINAL} (no FDR results)"
-
-summary_df = pd.DataFrame(summary_rows) if summary_rows else pd.DataFrame()
+threshold_str = f"uncorrected p < {ALPHA}"
+summary_df = pd.DataFrame(all_sig_rows) if all_sig_rows else pd.DataFrame()
 summary_df.to_csv(f"{RESULTS_DIR}/group_stats_summary.csv", index=False)
 
 # ── Build text report ─────────────────────────────────────────────────────────
@@ -473,21 +430,15 @@ lines = [
     "GROUP STATISTICS SUMMARY",
     f"  N={len(df_subj)}  |  HC={n_hc}  EA={n_ea}  |  Male={n_m}  Female={n_f}",
     f"  Model: y ~ Age + Group + Sex + Group:Sex",
-    f"  References: HC, Female  |  FDR: Benjamini-Hochberg  |  α={ALPHA}",
+    f"  References: HC, Female  |  Threshold: uncorrected p < {ALPHA}",
     "=" * W,
 ]
 
-if not using_fdr:
-    lines.append(
-        f"\nNOTE: No effects survived FDR correction (q < {ALPHA}).\n"
-        f"      Showing uncorrected p < {NOMINAL} results below.\n"
-    )
-
-if not summary_rows:
+if not all_sig_rows:
     lines.append("No significant effects found (neither FDR nor uncorrected p<0.05).")
 else:
     by_measure = {}
-    for row in summary_rows:
+    for row in all_sig_rows:
         by_measure.setdefault(row["Measure"], {}).setdefault(row["Effect"], []).append(row)
 
     for measure, eff_dict in by_measure.items():
@@ -497,8 +448,7 @@ else:
             for row in rows:
                 lines.append(
                     f"    {row['State']:<12}  "
-                    f"β={row['beta']:+.4f}  t={row['t']:+.3f}  "
-                    f"p={row['p']:.4f}  q={row['q_fdr']:.4f}  "
+                    f"β={row['beta']:+.4f}  t={row['t']:+.3f}  p={row['p']:.4f}  "
                     f"|  HC_F={row['mean_HC_Female']:.3f}  HC_M={row['mean_HC_Male']:.3f}  "
                     f"EA_F={row['mean_EA_Female']:.3f}  EA_M={row['mean_EA_Male']:.3f}"
                 )
@@ -523,7 +473,7 @@ lines += [
     "  ─────────────────────────────────────────────────────────────────",
     "  group_stats_ocr.csv",
     "    All states × all effects for overall state occupancy rate.",
-    "    Columns: Effect, State, beta, t, p, q_fdr,",
+    "    Columns: Effect, State, beta, t, p,",
     "             mean_HC_Female, mean_HC_Male, mean_EA_Female, mean_EA_Male",
     "",
     "  group_stats_dwell.csv",
@@ -536,6 +486,8 @@ lines += [
     "  group_stats_ocr_cond.csv",
     "    Per-condition OCR results. Extra column: Condition.",
     "    8 conditions × 8 states × 3 effects = 192 rows.",
+    f"    {len(CONDITIONS)} conditions × {K} states × {len(_PARAM)} effects = "
+    f"{len(CONDITIONS) * K * len(_PARAM)} rows.",
     "    NaN in p/t/q indicates insufficient data in that state/condition.",
     "",
     "  group_stats_summary.csv",
@@ -551,7 +503,7 @@ lines += [
     "    Four boxes per panel: HC-Female, HC-Male, EA-Female, EA-Male.",
     "    Color: light blue = HC Female, dark blue = HC Male,",
     "           light red  = EA Female, dark red  = EA Male.",
-    "    Panel title shows FDR-significant effects: * q<0.05, ** q<0.01, *** q<0.001.",
+    "    Panel title shows significant effects (uncorrected p): * p<0.05, ** p<0.01, *** p<0.001.",
     "    Boxes show raw (non-residualized) data; tests control for Age.",
     "",
     "  HEATMAPS",
@@ -580,10 +532,7 @@ lines += [
     "             Group:Sex: positive = the EA>HC difference is larger in Males.",
     "  t:         t-statistic (signed). Larger |t| = stronger effect.",
     "  p:         Uncorrected two-sided p-value.",
-    "  q_fdr:     FDR-corrected p-value (Benjamini-Hochberg).",
-    "             Corrected within each effect × measure family",
-    "             (e.g., Group effect on OCR = 8 simultaneous tests).",
-    "  */*/***: Significance stars based on q_fdr in boxplot titles.",
+    "  */*/***: Significance stars based on uncorrected p in boxplot titles.",
     "=" * W,
 ]
 

@@ -21,14 +21,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 data_dir    = "/media/ozgun/Bigboy/ALC_CAP/CAP_Data/derivatives"
-brain_mask  = "/media/ozgun/Bigboy/ALC_CAP/Atlas/atlas_14ROI_MNI152NLin2009cAsym_2mm.nii.gz"
+brain_mask  = "/media/ozgun/Bigboy/ALC_CAP/Atlas/atlas_schaefer200_tian32_bnst_MNI152NLin2009cAsym_2mm.nii.gz"
 TR          = 0.8
 TASK_NAME   = "unpredictablethreat"
 TASK_RUNS   = ["1", "2", "3", "4"]
 SPACE       = "MNI152NLin2009cAsym"
 OUTPUT      = "Results/time_series_task.npy"
 META_OUTPUT = "Results/time_series_task_meta.npz"
-N_JOBS      = 6
+N_JOBS      = 10
 # ─────────────────────────────────────────────────────────────────────────────
 
 

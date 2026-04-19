@@ -34,7 +34,7 @@ INPUT        = "Results/time_series_task.npy"
 META_INPUT   = "Results/time_series_task_meta.npz"
 BIDS_RAW_DIR = "/media/ozgun/Bigboy/ALC_CAP/CAP_Data"   # raw BIDS containing *_events.tsv
 TASK_NAME    = "unpredictablethreat"
-K_STATES     = 8      # ← set based on 03_cluster_selection.py plots
+K_STATES     = 6      # ← set based on 03_cluster_selection.py plots
 HMM_ITER     = 200
 HMM_SEED     = 1
 # HRF labeling window: a frame at time t is labeled with event E if
@@ -108,12 +108,20 @@ def compute_dwell_times(state_index_dict, k_clusters):
 
 
 def compute_transition_matrices(state_index_dict, k_clusters):
-    """Compute per-subject k×k transition probability matrices."""
+    """Compute per-subject k×k transition probability matrices.
+
+    Accepts both flat lists and dicts of per-run lists (keyed by run id).
+    When a dict is provided each run is treated independently so that the
+    last frame of run N and the first frame of run N+1 are NOT counted as
+    a transition (avoids spurious cross-run transitions).
+    """
     matrices = {}
-    for subj, state_seq in state_index_dict.items():
+    for subj, val in state_index_dict.items():
         counts = np.zeros((k_clusters, k_clusters), dtype=int)
-        for i in range(1, len(state_seq)):
-            counts[state_seq[i - 1], state_seq[i]] += 1
+        seqs = list(val.values()) if isinstance(val, dict) else [val]
+        for state_seq in seqs:
+            for i in range(1, len(state_seq)):
+                counts[state_seq[i - 1], state_seq[i]] += 1
         row_sums = counts.sum(axis=1, keepdims=True)
         with np.errstate(divide="ignore", invalid="ignore"):
             matrices[subj] = np.divide(counts, row_sums, where=row_sums != 0)
@@ -245,7 +253,7 @@ state_seq = model.predict(X, lengths)
 #   • Aggregate per-subject state sequences (for OCR / dwell / transitions)
 #   • Annotate each frame with its stimulus condition (for per-condition OCR)
 print("\nDecoding state sequences and labeling conditions...")
-state_index_dict_task = defaultdict(list)
+state_index_dict_task = defaultdict(dict)   # {subj_idx: {run_id: [states]}}
 frame_subj_idx    = []   # integer subject index for every frame
 frame_conditions  = []   # condition string for every frame
 n_events_missing  = 0
@@ -255,7 +263,9 @@ for seq_meta, seq_len in zip(subj_run_meta, lengths):
     s, subj_id, run_id, tr_times_run = seq_meta
     run_states = state_seq[offset: offset + seq_len]
 
-    state_index_dict_task[s].extend(run_states.tolist())
+    # Store per-run so that dwell-time and transition computations
+    # never count a cross-run boundary as a real transition.
+    state_index_dict_task[s][run_id] = run_states.tolist()
     frame_subj_idx.extend([s] * seq_len)
 
     events_file = os.path.join(
@@ -278,7 +288,9 @@ frame_conditions = np.array(frame_conditions, dtype=object)
 if n_events_missing > 0:
     print(f"  NOTE: {n_events_missing} run(s) had no events file — labeled as 'unknown'")
 print(f"  Decoded {n_subj} subjects.")
-print(f"  Example subject 0: {len(state_index_dict_task[0])} frames")
+print(f"  Example subject 0: "
+      f"{sum(len(v) for v in state_index_dict_task[0].values())} frames across "
+      f"{len(state_index_dict_task[0])} run(s)")
 
 # ── Overall OCR ───────────────────────────────────────────────────────────────
 print("\n=== Overall State Occupancy Rates ===")

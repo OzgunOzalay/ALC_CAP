@@ -1,0 +1,6 @@
+CAP_Data/
+Atlas/
+Results/
+Results_14Node_BNST_Network/
+__pycache__/
+*.pyc
