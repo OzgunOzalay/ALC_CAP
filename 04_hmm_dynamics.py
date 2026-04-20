@@ -384,6 +384,8 @@ np.savez(
     trans_mean=mean_trans,
     entropy_scalar=task_scalar,
     entropy_matrix=mean_H,
+    hmm_means=model.means_,
+    hmm_covars=model.covars_,
     **{f"ocr_cond_{cond}": arr for cond, arr in condition_ocr.items()},
 )
 print("\nSaved hmm_results.npz")
