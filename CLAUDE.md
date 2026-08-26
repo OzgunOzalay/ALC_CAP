@@ -21,6 +21,7 @@ pip install numpy scipy scikit-learn nilearn cca-zoo matplotlib seaborn hmmlearn
 Run scripts in order:
 
 ```bash
+python Atlas/make_roi15_atlas.py  # one-time, only if the atlas needs rebuilding
 python 01_extract_timeseries.py
 python 02_fc.py
 python 03_cluster_selection.py
@@ -31,8 +32,22 @@ python 05_group_stats.py
 
 ## Analysis Pipeline
 
+### 0. `Atlas/make_roi15_atlas.py` — Build ROI atlas
+Builds a 30-ROI (15 bilateral limbic/subcortical regions) atlas from the hand-curated
+Blackford Lab ROI library in `Atlas/ROIs_Updated/`. Source masks span 5 different
+native grids/spaces; the script cleans each mask (largest connected component),
+warps MNI152NLin6Asym masks to MNI152NLin2009cAsym via the templateflow transform
+(ANTs, no fresh registration needed), resamples masks already in 2009cAsym space,
+resolves overlaps (small/specific structures claim contested voxels first), and
+hard-fails if any label is missing or on the wrong hemisphere.
+
+One-time step — only re-run if the ROI set changes. Output:
+`Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz` +
+`Atlas/atlas_roi15_labels.csv` (columns: `label, name, atlas, network, hemi`).
+`Atlas/` is gitignored, so these outputs are not committed.
+
 ### 1. `01_extract_timeseries.py` — Time series extraction
-Loads fMRIPrep-preprocessed BOLD data, applies a `NiftiLabelsMasker` with the 14-ROI atlas, scrubs motion frames (FD < 0.5, std_DVARS < 3), and concatenates all task runs per subject.
+Loads fMRIPrep-preprocessed BOLD data, applies a `NiftiLabelsMasker` with the 30-ROI atlas, scrubs motion frames (FD < 0.5, std_DVARS < 3), and concatenates all task runs per subject.
 
 Key variables to configure: `data_dir`, `brain_mask`, `TR`, `TASK_NAME`, `TASK_RUNS`, `SPACE`.
 
@@ -84,8 +99,10 @@ N=96 subjects across two groups: HC (Healthy Control) and EA (Early Adversity).
 See `Covars.csv` for ID, Group, Sex, Age-in-months.
 
 - fMRIPrep derivatives: `CAP_Data/derivatives/sub-ALC*/func/`
-- Raw BIDS (events files): `CAP_Data/sub-ALC*/func/*_events.tsv`
-- Both datasets live under the same `CAP_Data/` root.
+- Raw BIDS (events files): `CAP_Data/Subjects/sub-ALC*/func/*_events.tsv`
+- Both datasets live under the same `CAP_Data/` root. A subset of individual
+  runs lack an events file (68 of 381 run-sequences across N=96 as of the
+  current data); those frames are labeled `unknown` rather than a condition.
 - Subject covariates: `Covars.csv` — columns: ID (e.g. ALC2138), Group (HC/EA),
   Sex (Male/Female), Age (months).
 

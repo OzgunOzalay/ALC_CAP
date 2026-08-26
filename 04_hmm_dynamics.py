@@ -32,9 +32,9 @@ from hmmlearn import hmm
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 INPUT        = "Results/time_series_task.npy"
 META_INPUT   = "Results/time_series_task_meta.npz"
-BIDS_RAW_DIR = "/media/ozgun/Bigboy/ALC_CAP/CAP_Data"   # raw BIDS containing *_events.tsv
+BIDS_RAW_DIR = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/Subjects"   # raw BIDS containing *_events.tsv
 TASK_NAME    = "unpredictablethreat"
-K_STATES     = 6      # ← set based on 03_cluster_selection.py plots
+K_STATES     = 4      # ← set based on 03_cluster_selection.py plots
 HMM_ITER     = 200
 HMM_SEED     = 1
 # HRF labeling window: a frame at time t is labeled with event E if

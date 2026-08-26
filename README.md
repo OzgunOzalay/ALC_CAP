@@ -25,38 +25,50 @@ output files that the next script loads.
 
 ### Step 0 — Build the atlas (one-time, only if needed)
 
-`make_atlas.py` registers 14 ROI binary masks from FSL MNI152NLin6Asym (1mm)
-space into MNI152NLin2009cAsym (fMRIPrep, 2mm) using ANTs SyN and assembles them
-into a single labeled parcellation file. Requires ANTs on your system.
+`Atlas/make_roi15_atlas.py` builds a 30-ROI (15 bilateral limbic/subcortical
+regions) atlas from the hand-curated Blackford Lab ROI library in
+`Atlas/ROIs_Updated/`. The 30 source masks arrive in 5 different native
+grids/spaces (some already MNI152NLin2009cAsym, most MNI152NLin6Asym at
+0.7/1/2mm); the script binarizes and cleans each mask (largest connected
+component only), warps the MNI152NLin6Asym masks to MNI152NLin2009cAsym via
+the templateflow transform (ANTs `antsApplyTransforms`, no fresh
+`antsRegistration` needed), resamples the masks already in 2009cAsym space,
+resolves voxel overlaps (small/specific structures claim contested voxels
+before larger neighbors), and asserts every one of the 30 labels is present
+and on the anatomically correct hemisphere before writing the output. Requires
+ANTs on your system.
 
 ```bash
-python make_atlas.py
+python Atlas/make_roi15_atlas.py
 ```
 
-The atlas is already built and committed as
-`atlas_14ROI_MNI152NLin2009cAsym_2mm.nii.gz`. Only re-run this if you need to
-change the ROI set.
+The atlas is already built and available as
+`Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz` (`Atlas/` itself is
+gitignored, so this file is not committed — regenerate it locally if needed).
+Only re-run this if you need to change the ROI set.
 
-**Atlas ROIs (14 bilateral regions)**
+**Atlas ROIs (15 bilateral regions, 30 labels)**
 
-| Label | ROI | Structure |
-|-------|-----|-----------|
-| 1 | Amyg_L | Amygdala (Left) |
-| 2 | Amyg_R | Amygdala (Right) |
-| 3 | BNST_L | Bed Nucleus of Stria Terminalis (Left) |
-| 4 | BNST_R | Bed Nucleus of Stria Terminalis (Right) |
-| 5 | Hippo_L | Hippocampus (Left) |
-| 6 | Hippo_R | Hippocampus (Right) |
-| 7 | Hypo_L | Hypothalamus (Left) |
-| 8 | Hypo_R | Hypothalamus (Right) |
-| 9 | Ins_L | Insula (Left) |
-| 10 | Ins_R | Insula (Right) |
-| 11 | NAcc_L | Nucleus Accumbens (Left) |
-| 12 | NAcc_R | Nucleus Accumbens (Right) |
-| 13 | vmPFC_L | Ventromedial Prefrontal Cortex (Left) |
-| 14 | vmPFC_R | Ventromedial Prefrontal Cortex (Right) |
+| Label | ROI | Network |
+|-------|-----|---------|
+| 1–2 | BNST_{L,R} | BNST |
+| 3–4 | Central_Amygdala_{L,R} | Amygdala |
+| 5–6 | Basolateral_Amygdala_{L,R} | Amygdala |
+| 7–8 | Hipp_ant_{L,R} | Hippocampus |
+| 9–10 | Hipp_post_{L,R} | Hippocampus |
+| 11–12 | Insula_dAI_{L,R} | Insula |
+| 13–14 | Insula_vAI_{L,R} | Insula |
+| 15–16 | Insula_PI_{L,R} | Insula |
+| 17–18 | Hypothalamus_{L,R} | Hypothalamus |
+| 19–20 | NAcc_{L,R} | Striatal |
+| 21–22 | vmPFC_{L,R} | PFC/ACC |
+| 23–24 | dACC_{L,R} | PFC/ACC |
+| 25–26 | rACC_{L,R} | PFC/ACC |
+| 27–28 | Thalamus_{L,R} | Thalamus |
+| 29–30 | Caudate_{L,R} | Striatal |
 
-Space: MNI152NLin2009cAsym · Resolution: 2mm isotropic · No ROI overlaps
+Space: MNI152NLin2009cAsym · Resolution: 2mm isotropic · Labels and metadata
+(name, source atlas, network, hemisphere) in `Atlas/atlas_roi15_labels.csv`.
 
 ---
 
@@ -66,27 +78,32 @@ Space: MNI152NLin2009cAsym · Resolution: 2mm isotropic · No ROI overlaps
 python 01_extract_timeseries.py
 ```
 
-Loads fMRIPrep-preprocessed BOLD data, applies the 14-ROI atlas with
+Loads fMRIPrep-preprocessed BOLD data, applies the 30-ROI atlas with
 `NiftiLabelsMasker`, scrubs motion-corrupted frames (FD < 0.5, std_DVARS < 3),
 and concatenates all task runs per subject.
 
 **Config block at the top of the script:**
 
 ```python
-data_dir   = "/path/to/fmriprep/derivatives"
-brain_mask = "/path/to/atlas_14ROI_MNI152NLin2009cAsym_2mm.nii.gz"
+data_dir   = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/derivatives"
+brain_mask = "/media/ozgun/Bigboy/CAP-HMM/Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz"
 TR         = 0.8                    # scanner TR in seconds
 TASK_NAME  = "unpredictablethreat"  # BIDS task label
 TASK_RUNS  = ["1", "2", "3", "4"]  # run IDs to concatenate
 SPACE      = "MNI152NLin2009cAsym"
 ```
 
+Smoothing is `smoothing_fwhm=4` (reduced from a prior 6mm) since several ROI
+pairs in the 30-region atlas sit only a few mm apart (e.g. Central vs
+Basolateral Amygdala, the 3 insula subdivisions) and a wider kernel risks
+blurring signal across those boundaries.
+
 No low-pass filter is applied (`low_pass=None`). A low-pass at 0.08 Hz (the
 resting-state convention) would attenuate task-evoked BOLD signal; only a
 high-pass at 0.01 Hz is used to remove slow scanner drifts.
 
 **Outputs:**
-- `time_series_task.npy` — object array, one `(T_i, 14)` array per subject.
+- `time_series_task.npy` — object array, one `(T_i, 30)` array per subject.
   `T_i` varies across subjects after scrubbing.
 - `time_series_task_meta.npz` — per-subject, per-run frame counts and original
   TR times (seconds) for every surviving frame. Required by Step 4 for
@@ -103,7 +120,7 @@ python 02_fc.py
 Computes Pearson correlation matrices from the task time series and flattens each
 to the upper-triangular feature vector (no diagonal).
 
-**Output:** `fc_task.npy` — shape `(n_subjects, 91)` for 14 ROIs.
+**Output:** `fc_task.npy` — shape `(n_subjects, 435)` for 30 ROIs (30·29/2).
 
 ---
 
@@ -150,8 +167,8 @@ loading the BIDS events files and applying an HRF-shifted time window
 **Config to set:**
 
 ```python
-K_STATES     = 9     # set this after inspecting Step 3 plots
-BIDS_RAW_DIR = "/media/ozgun/Bigboy/ALC_CAP/CAP_Data"  # raw BIDS root
+K_STATES     = 4     # set this after inspecting Step 3 plots
+BIDS_RAW_DIR = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/Subjects"  # raw BIDS root
 TASK_NAME    = "unpredictablethreat"
 HRF_MIN      = 3.0   # seconds — start of HRF labeling window after event onset
 HRF_MAX      = 9.0   # seconds — end of HRF labeling window after event onset
@@ -195,7 +212,8 @@ are excluded from the entropy analysis and flagged in the report.
 - `group_stats_ocr.csv` — all states × all effects, overall OCR
 - `group_stats_dwell.csv` — all states × all effects, dwell times
 - `group_stats_entropy.csv` — all effects, trajectory entropy scalar
-- `group_stats_ocr_cond.csv` — all conditions × states × effects (192 rows for K=8)
+- `group_stats_ocr_cond.csv` — all conditions × states × effects (8 conditions
+  × K states × 3 effects, e.g. 96 rows for K=4)
 - `group_stats_summary.csv` — significant findings only (FDR or nominal fallback)
 - `group_stats_summary.txt` — formatted report with results, output descriptions,
   and instructions for reading the plots
@@ -212,9 +230,11 @@ are excluded from the entropy analysis and flagged in the report.
 
 ```
 .
-├── make_atlas.py                          # one-time atlas construction (ANTs)
-├── atlas_14ROI_MNI152NLin2009cAsym_2mm.nii.gz  # built atlas (14 ROIs, 2mm)
-├── Atlas/                                 # source ROI masks and ANTs transforms
+├── Atlas/
+│   ├── make_roi15_atlas.py                # atlas construction (ANTs + templateflow)
+│   ├── ROIs_Updated/                      # source ROI masks + region metadata xlsx
+│   ├── atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz  # built atlas (30 ROIs, 2mm)
+│   └── atlas_roi15_labels.csv             # label, name, atlas, network, hemi
 ├── CAP_Data/                              # fMRIPrep derivatives (not tracked)
 ├── Covars.csv                             # subject covariates: ID, Group, Sex, Age (months)
 │
@@ -251,12 +271,15 @@ CAP_Data/
 │   └── sub-ALC*/func/
 │       ├── *_space-MNI152NLin2009cAsym_desc-preproc_bold.nii.gz
 │       └── *_desc-confounds_timeseries.tsv
-└── sub-ALC*/                        ← raw BIDS
-    └── func/
+└── Subjects/                        ← raw BIDS
+    └── sub-ALC*/func/
         └── *_task-unpredictablethreat_run-*_events.tsv
 ```
 
-All 5 subjects have events files under `CAP_Data/sub-ALC*/func/`.
+Most subjects have events files under `CAP_Data/Subjects/sub-ALC*/func/`; a
+subset of individual runs lack one (68 of 381 run-sequences across the full
+N=96 sample as of the current data), and frames from those runs are labeled
+`unknown` in Step 4 rather than a stimulus condition.
 
 ---
 

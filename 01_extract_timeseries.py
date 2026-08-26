@@ -20,8 +20,8 @@ import numpy as np
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-data_dir    = "/media/ozgun/Bigboy/ALC_CAP/CAP_Data/derivatives"
-brain_mask  = "/media/ozgun/Bigboy/ALC_CAP/Atlas/atlas_schaefer200_tian32_bnst_MNI152NLin2009cAsym_2mm.nii.gz"
+data_dir    = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/derivatives"
+brain_mask  = "/media/ozgun/Bigboy/CAP-HMM/Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz"
 TR          = 0.8
 TASK_NAME   = "unpredictablethreat"
 TASK_RUNS   = ["1", "2", "3", "4"]
@@ -50,7 +50,7 @@ def process_subject(args):
     masker = NiftiLabelsMasker(
         labels_img=brain_mask,
         background_label=0,
-        smoothing_fwhm=6,
+        smoothing_fwhm=4,
         standardize=False,
         standardize_confounds=True,
         detrend=False,

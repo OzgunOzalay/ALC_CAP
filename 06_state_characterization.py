@@ -5,15 +5,15 @@ Spatially characterize the K HMM brain states on the MNI brain.
 
 Inputs:
   Results/hmm_results.npz      (must contain hmm_means, hmm_covars — re-run 04 first)
-  Atlas/atlas_schaefer200_tian32_bnst_MNI152NLin2009cAsym_2mm.nii.gz
-  Atlas/atlas_schaefer200_tian32_bnst_labels.csv
+  Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz
+  Atlas/atlas_roi15_labels.csv
 
 Outputs (all in Results/):
   state_{k}_brain.svg            glass brain (lyrz 4-panel) per state
-  state_{k}_roi_barplot.svg      234-ROI horizontal bar chart, network-colored
+  state_{k}_roi_barplot.svg      30-ROI horizontal bar chart, network-colored
   state_network_heatmap.svg      K states × N networks mean activation heatmap
   transition_matrix.svg          labeled K×K transition probability heatmap
-  state_roi_activations.csv      234 rows × (ROI meta + State_0..State_K cols)
+  state_roi_activations.csv      30 rows × (ROI meta + State_0..State_K cols)
   state_top_rois.csv             top/bottom 10 ROIs per state (K × 2 × 10 rows)
 """
 
@@ -29,25 +29,24 @@ import seaborn as sns
 from nilearn import image, plotting, datasets
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-ATLAS_NII  = "Atlas/atlas_schaefer200_tian32_bnst_MNI152NLin2009cAsym_2mm.nii.gz"
-LABELS_CSV = "Atlas/atlas_schaefer200_tian32_bnst_labels.csv"
+ATLAS_NII  = "Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz"
+LABELS_CSV = "Atlas/atlas_roi15_labels.csv"
 HMM_FILE   = "Results/hmm_results.npz"
 RESULTS    = "Results"
 
 NETWORK_ORDER = [
-    "Vis", "SomMot", "DorsAttn", "SalVentAttn",
-    "Cont", "Default", "Limbic", "Striatum", "Thalamus",
+    "Amygdala", "BNST", "Striatal", "Hippocampus",
+    "Insula", "PFC/ACC", "Thalamus", "Hypothalamus",
 ]
 NETWORK_COLORS = {
-    "Vis":          "#e377c2",
-    "SomMot":       "#1f77b4",
-    "DorsAttn":     "#2ca02c",
-    "SalVentAttn":  "#d62728",
-    "Cont":         "#9467bd",
-    "Default":      "#8c564b",
-    "Limbic":       "#ff7f0e",
-    "Striatum":     "#17becf",
+    "Amygdala":     "#d62728",
+    "BNST":         "#9467bd",
+    "Striatal":     "#17becf",
+    "Hippocampus":  "#8c564b",
+    "Insula":       "#2ca02c",
+    "PFC/ACC":      "#1f77b4",
     "Thalamus":     "#bcbd22",
+    "Hypothalamus": "#ff7f0e",
     "Unknown":      "#7f7f7f",
 }
 # ─────────────────────────────────────────────────────────────────────────────
