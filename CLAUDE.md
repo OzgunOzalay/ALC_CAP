@@ -25,6 +25,7 @@ Run scripts in order:
 python Atlas/make_roi15_atlas.py  # one-time, only if the atlas needs rebuilding
 python 01_extract_timeseries.py
 python 02_fc.py
+python check_events.py            # QC gate: all events files present and well-formed
 python 03_cluster_selection.py
 # inspect cluster_selection_scores.csv + the two PNGs, set K_STATES in 04_hmm_dynamics.py
 python 04_hmm_dynamics.py
@@ -141,18 +142,15 @@ See `Covars.csv` for ID, Group, Sex, Age-in-months.
   only in the raw BIDS tree** — fMRIPrep does not copy them into `derivatives/`,
   so an identical-looking `derivatives/*/func/` listing tells you nothing about
   whether a subject has stimulus timings.
-- All 68 of the 381 run-sequences that lack an events file belong to the same 17
-  subjects: **ALC2006 through ALC2037**. That range is perfectly contiguous —
-  every subject with an ID in it lacks events for *all* runs, and every subject
-  outside it (ALC2001–2005 and ALC2040+) has a complete set. It looks like an
-  enrolment/acquisition wave whose timing files were never converted to BIDS;
-  no `events.tsv`, `.mat`, or logfile for those subjects exists anywhere under
-  `CAP_Data/`, so this cannot be fixed in code. It is **not** confounded with
-  Group (10 EA / 7 HC, χ² p = 0.95). Their frames are labeled `unknown` and they
-  drop out of every per-condition OCR array entirely. Per-condition analyses
-  therefore run on n=71 after QC
-  exclusions, versus n=88 for the overall measures. `04_hmm_dynamics.py` prints
-  the affected subject IDs.
+- **Events coverage is complete** as of 2026-08-31: all 384 files (96 subjects ×
+  4 runs) are present and validated. Seventeen subjects (ALC2006–ALC2037) were
+  previously missing every events file — a local file-transfer error, since
+  recovered from the lab server. Per-condition analyses consequently now run on
+  the same n=88 as the overall measures, not n=71. Run `python check_events.py`
+  after copying any new timing files; `04_hmm_dynamics.py` also prints any
+  subject that still has none.
+- Those 17 subjects also arrived with an orphan `run-5_events.tsv` and no run-5
+  BOLD. Harmless — `TASK_RUNS` stops at 4 — but do not read it as a 5th run.
 - **Run-5 exists for 30 subjects and is deliberately excluded.** 30 of 96
   subjects (ALC2131 onward) have a fifth `unpredictablethreat` run, fully
   preprocessed by fMRIPrep and with a matching events file. It is *not* a repeat
@@ -163,8 +161,7 @@ See `Covars.csv` for ID, Group, Sex, Age-in-months.
   subjects. Run-5 availability is not confounded with Group (19 EA / 11 HC,
   χ² p = 0.39). If you ever want the Surprise condition, it is a separate
   analysis, not a change to `TASK_RUNS`.
-- `sub-ALC2005` has an orphan `run-5_events.tsv` with no corresponding BOLD run.
-  Harmless — nothing reads it — but do not treat it as evidence of a 5th run.
+- `sub-ALC2005` likewise has an orphan `run-5_events.tsv` with no run-5 BOLD.
 - Subject covariates: `Covars.csv` — columns: ID (e.g. ALC2138), Group (HC/EA),
   Sex (Male/Female), Age (months).
 

@@ -308,6 +308,7 @@ anatomically. Reads `hmm_means`/`hmm_covars`/`trans_mean` from
 ├── 04_hmm_dynamics.py                     # Step 4 — HMM, OCR, dwell, entropy
 ├── 05_group_stats.py                      # Step 5 — HC vs EA group comparisons
 ├── 06_state_characterization.py           # Step 6 — spatial maps of the states
+├── check_events.py                        # QC gate — events files present and well-formed
 │
 └── Results/
     ├── time_series_task.npy              # Step 1 output
@@ -346,26 +347,34 @@ CAP_Data/
         └── *_task-unpredictablethreat_run-*_events.tsv
 ```
 
-### Two dataset quirks worth knowing before you debug anything
+### `events.tsv` lives only in the raw tree
 
-**1. `events.tsv` lives only in the raw tree.** fMRIPrep does not copy stimulus
-timings into `derivatives/`, so every subject's `derivatives/*/func/` listing
-looks identical whether or not their timings exist. Always check
-`CAP_Data/Subjects/<sub>/func/` when a subject shows up as `unknown`.
+fMRIPrep does not copy stimulus timings into `derivatives/`, so every subject's
+`derivatives/*/func/` listing looks identical whether or not their timings
+exist. When a subject shows up as `unknown`, the answer is in
+`CAP_Data/Subjects/<sub>/func/` and nowhere else.
 
-**2. Seventeen subjects have no timings at all.** 68 of the 381 run-sequences
-lack an events file, and all 68 belong to the same **17 subjects**: ALC2006,
-2010, 2011, 2013, 2014, 2015, 2016, 2018, 2019, 2020, 2022, 2025, 2026, 2028,
-2030, 2031 and 2037. That ID range is perfectly contiguous — every subject
-between ALC2006 and ALC2037 is missing all four, and every subject outside it
-(ALC2001–2005, ALC2040 onward) has a complete set — which points to an
-enrolment wave whose timing files were never converted to BIDS. No `events.tsv`,
-`.mat` or logfile for them exists anywhere under `CAP_Data/`, so this cannot be
-recovered in code. Reassuringly it is **not confounded with Group** (10 EA /
-7 HC, χ² p = 0.95). Their frames are labeled `unknown` in Step 04 and they drop
-out of every per-condition OCR array, so per-condition analyses run on
-**n = 71** after the Step 05 QC exclusions, against n = 88 for the overall
-measures. Step 04 prints the affected subject IDs on every run.
+Events coverage is currently **complete** — all 384 files (96 subjects × 4 runs)
+present and validated, so per-condition analyses use the same n = 88 as the
+overall measures. Seventeen subjects (ALC2006–ALC2037) were previously missing
+every events file because of a local file-transfer error; the originals were
+recovered from the lab server and added on 2026-08-31, which lifted the
+per-condition sample from n = 71 to n = 88 without changing any overall result.
+
+Validate before trusting new timing files:
+
+```bash
+python check_events.py && python 04_hmm_dynamics.py
+```
+
+`check_events.py` walks every run that has a preprocessed BOLD image, confirms a
+matching `events.tsv` exists, and checks it against the structure every valid
+file in this dataset shares — columns `onset, duration, trial_type`, 48 events,
+`duration` of 1, the exact trial-type composition, strictly increasing onsets
+inside the 381.6 s run, and no two events closer than 6 s (which would make the
+3–9 s HRF windows overlap). It also catches the usual transfer damage: a BOM,
+comma-separated output, or onsets in TRs or milliseconds instead of seconds. It
+exits non-zero on any failure, so it can gate a re-run.
 
 ### Run 5 — present for 30 subjects, excluded on purpose
 
@@ -380,8 +389,9 @@ Analysing the Surprise condition is a separate study, not a change to
 `TASK_RUNS` — adding run 5 to the current design would mix a different
 manipulation into the HMM for less than a third of the sample.
 
-(`sub-ALC2005` carries an orphan `run-5_events.tsv` with no matching BOLD run.
-Nothing reads it; it is not evidence of a 5th run for that subject.)
+(`sub-ALC2005` and the 17 recovered subjects each carry an orphan
+`run-5_events.tsv` with no matching BOLD run. Nothing reads them; they are not
+evidence of a 5th run for those subjects.)
 
 ---
 
