@@ -4,23 +4,35 @@
 Group comparisons in HMM brain-state dynamic measures.
 
 Model (per state, per measure):
-    y ~ Age + Group + Sex + Group:Sex
+    y ~ Age + mean_fd + Group + Sex + Group:Sex
 
   - Age:       covariate of no interest (continuous, months)
+  - mean_fd:   covariate of no interest — mean framewise displacement (mm).
+               Head motion is strongly imbalanced between groups in this sample
+               (EA move more than HC) and OCR/dwell are motion-sensitive, so the
+               group terms are uninterpretable without it.
   - Group:     HC vs EA (reference = HC)
   - Sex:       Female vs Male (reference = Female)
   - Group:Sex: interaction — does the HC/EA difference vary by Sex?
 
-t-tests extracted for Group, Sex, and Group:Sex. Significance threshold:
-uncorrected p < 0.05 (no multiple-comparison correction applied).
+t-tests extracted for Group, Sex, Group:Sex and (for QC) mean_fd.
 
-Entropy pre-processing: subjects with |MAD-z| > 3.5 are excluded from the
-entropy analysis and flagged in the report (numerical blowup in near-singular
-transition matrices).
+Multiple comparisons: Benjamini-Hochberg FDR, computed two ways and reported
+side by side —
+  q_family: within each Effect × Measure family (e.g. the Group effect on
+            overall OCR = K simultaneous tests)
+  q_global: across every test in the script at once
+The nuisance covariate (mean_fd) is reported but not entered into either family.
+
+Quality control exclusions, applied before any model is fitted:
+  - Subjects retaining < MIN_FRAC_FRAMES of their frames after scrubbing.
+  - Entropy only: subjects with |MAD-z| > OUTLIER_Z on trajectory entropy
+    (numerical blowup in near-singular transition matrices).
 
 Inputs:
   Results/hmm_results.npz           (from 04_hmm_dynamics.py)
-  Results/time_series_task_meta.npz (subject IDs, from 01_extract_timeseries.py)
+  Results/time_series_task_meta.npz (subject IDs + run lengths, from 01)
+  CAP_Data/derivatives/**/*_desc-confounds_timeseries.tsv  (framewise displacement)
   Covars.csv                         (ID, Group, Sex, Age)
 
 Outputs (all in Results/):
@@ -28,11 +40,13 @@ Outputs (all in Results/):
   group_stats_dwell.csv             all states × all effects, dwell times
   group_stats_entropy.csv           all effects, trajectory entropy
   group_stats_ocr_cond.csv          all conditions × states × effects
-  group_stats_summary.csv           significant (or nominally sig) findings
+  group_stats_summary.csv           FDR-surviving and nominally significant findings
   group_stats_summary.txt           formatted report + output descriptions
-  boxplots_ocr_overall.svg          2×2 (Group × Sex) per state
-  boxplots_dwell.svg                2×2 per state
-  boxplot_entropy.svg               2×2 single panel
+  group_stats_motion_sensitivity.csv  same model with and without mean_fd
+  group_stats_qc.csv                per-subject motion / frame-retention QC
+  boxplots_ocr_overall.svg          Group × Sex boxes per state
+  boxplots_dwell.svg
+  boxplot_entropy.svg
   heatmap_ocr_tstat.svg             t-statistics: rows=effects, cols=states
   heatmap_dwell_tstat.svg
   heatmap_ocr_cond_Group_tstat.svg       per-condition × state, Group effect
@@ -40,9 +54,11 @@ Outputs (all in Results/):
   heatmap_ocr_cond_GroupxSex_tstat.svg   per-condition × state, interaction
 """
 
+import os
 import numpy as np
 import pandas as pd
 import statsmodels.formula.api as smf
+from statsmodels.stats.multitest import multipletests
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -53,8 +69,12 @@ HMM_FILE    = "Results/hmm_results.npz"
 META_FILE   = "Results/time_series_task_meta.npz"
 COVARS_FILE = "Covars.csv"
 RESULTS_DIR = "Results"
-ALPHA       = 0.05          # uncorrected p threshold
+DERIV_DIR   = "CAP_Data/derivatives"          # for *_desc-confounds_timeseries.tsv
+TASK_NAME   = "unpredictablethreat"
+ALPHA       = 0.05          # uncorrected p threshold (secondary reporting)
+FDR_ALPHA   = 0.05          # Benjamini-Hochberg q threshold (primary)
 OUTLIER_Z   = 3.5           # MAD-z cutoff for entropy outlier exclusion
+MIN_FRAC_FRAMES = 0.75      # exclude subjects retaining < this fraction of frames
 CONDITIONS  = [
     "FearCue", "FearImage",
     "NeutralCue", "NeutralImage",
@@ -68,16 +88,61 @@ _PARAM = {
     "Group":     "C(Group, Treatment('HC'))[T.EA]",
     "Sex":       "C(Sex, Treatment('Female'))[T.Male]",
     "Group:Sex": "C(Group, Treatment('HC'))[T.EA]:C(Sex, Treatment('Female'))[T.Male]",
+    "Motion":    "mean_fd",
 }
-_FORMULA = (
+# Effects of interest — Motion is a nuisance covariate, reported but never
+# entered into an FDR family or the significant-findings summary.
+_EFFECTS   = ["Group", "Sex", "Group:Sex"]
+_NUISANCE  = ["Motion"]
+
+_FORMULA_BASE = (
     "y ~ Age"
     " + C(Group, Treatment('HC'))"
     " + C(Sex, Treatment('Female'))"
     " + C(Group, Treatment('HC')):C(Sex, Treatment('Female'))"
 )
+_FORMULA = _FORMULA_BASE + " + mean_fd"
 
 
-# ── Statistical helpers ───────────────────────────────────────────────────────
+# ── Quality control ───────────────────────────────────────────────────────────
+
+def load_motion_qc(meta):
+    """Per-subject head-motion and frame-retention QC from fMRIPrep confounds.
+
+    Returns a DataFrame: ID, n_frames_kept, n_frames_total, frac_retained, mean_fd.
+
+    frac_retained is computed against the actual number of volumes in each run's
+    confounds file, so it is exact rather than assuming a fixed run length.
+    """
+    rows = []
+    for sid, run_ids, run_lengths in zip(meta["subject_ids"],
+                                         meta["run_ids"],
+                                         meta["run_lengths"]):
+        sid = str(sid)
+        fd_all, n_total = [], 0
+        for run_id in list(run_ids):
+            path = os.path.join(
+                DERIV_DIR, sid, "func",
+                f"{sid}_task-{TASK_NAME}_run-{run_id}_desc-confounds_timeseries.tsv",
+            )
+            if not os.path.exists(path):
+                print(f"  WARNING: no confounds file for {sid} run-{run_id}")
+                continue
+            conf = pd.read_csv(path, sep="\t", usecols=["framewise_displacement"])
+            fd_all.append(conf["framewise_displacement"].to_numpy(dtype=float))
+            n_total += len(conf)
+
+        kept = int(np.sum(list(run_lengths)))
+        fd = np.concatenate(fd_all) if fd_all else np.array([np.nan])
+        rows.append({
+            "ID":             sid.replace("sub-", ""),
+            "n_frames_kept":  kept,
+            "n_frames_total": n_total,
+            "frac_retained":  kept / n_total if n_total else np.nan,
+            "mean_fd":        float(np.nanmean(fd)),
+        })
+    return pd.DataFrame(rows)
+
 
 def mad_zscore(x):
     """Robust Z-score: (x - median) / (1.4826 * MAD)."""
@@ -86,12 +151,14 @@ def mad_zscore(x):
     return (x - med) / (1.4826 * mad + 1e-12)
 
 
-def run_glm_per_state(arr_raw, df_subj):
+# ── Statistical helpers ───────────────────────────────────────────────────────
+
+def run_glm_per_state(arr_raw, df_subj, formula=_FORMULA):
     """
-    Fit OLS per state, extract t/p/beta for Group, Sex, Group:Sex.
+    Fit OLS per state, extract t/p/beta for every term in _PARAM.
     NaN subjects dropped per state independently.
 
-    Returns {effect: DataFrame(State, beta, t, p)}.
+    Returns {effect: DataFrame(State, beta, t, p, n)}.
     """
     K = arr_raw.shape[1]
     records = {e: [] for e in _PARAM}
@@ -102,11 +169,12 @@ def run_glm_per_state(arr_raw, df_subj):
         df_v  = df_subj[valid].copy()
         if valid.sum() < 10 or df_v["Group"].nunique() < 2 or df_v["Sex"].nunique() < 2:
             for e in _PARAM:
-                records[e].append(dict(State=st, beta=np.nan, t=np.nan, p=np.nan))
+                records[e].append(dict(State=st, beta=np.nan, t=np.nan,
+                                       p=np.nan, n=int(valid.sum())))
             continue
         df_v["y"] = y[valid]
         try:
-            fit = smf.ols(_FORMULA, data=df_v).fit()
+            fit = smf.ols(formula, data=df_v).fit()
             for e, param in _PARAM.items():
                 if param in fit.tvalues.index:
                     records[e].append(dict(
@@ -114,13 +182,16 @@ def run_glm_per_state(arr_raw, df_subj):
                         beta=fit.params[param],
                         t=fit.tvalues[param],
                         p=fit.pvalues[param],
+                        n=int(fit.nobs),
                     ))
                 else:
-                    records[e].append(dict(State=st, beta=np.nan, t=np.nan, p=np.nan))
+                    records[e].append(dict(State=st, beta=np.nan, t=np.nan,
+                                           p=np.nan, n=int(fit.nobs)))
         except Exception as exc:
             print(f"    OLS failed state {st}: {exc}")
             for e in _PARAM:
-                records[e].append(dict(State=st, beta=np.nan, t=np.nan, p=np.nan))
+                records[e].append(dict(State=st, beta=np.nan, t=np.nan,
+                                       p=np.nan, n=int(valid.sum())))
 
     return {e: pd.DataFrame(recs) for e, recs in records.items()}
 
@@ -136,46 +207,44 @@ def cell_means(arr_raw, df_subj, st):
     return out
 
 
-def save_glm_csv(glm_results, arr_raw, df_subj, state_labels, filepath):
-    """All states × all effects to CSV (not just significant)."""
+def to_long(glm_results, arr_raw, df_subj, state_labels, measure, condition=""):
+    """Flatten one measure's GLM results into long-format rows for the master table."""
     rows = []
     for eff, df_e in glm_results.items():
         for _, row in df_e.iterrows():
             st = int(row["State"])
-            cm = cell_means(arr_raw, df_subj, st)
-            rows.append({"Effect": eff, "State": state_labels[st],
-                         "beta": row.beta, "t": row.t,
-                         "p": row.p, **cm})
-    pd.DataFrame(rows).to_csv(filepath, index=False)
-    print(f"  Saved {filepath}")
-
-
-def collect_results(glm_results, arr_raw, df_subj, state_labels, measure):
-    """
-    Print per-effect results and return sig_rows (p < ALPHA) for summary.
-    """
-    sig_rows = []
-
-    for eff, df_e in glm_results.items():
-        n_valid = df_e["p"].notna().sum()
-        sig_df  = df_e[df_e["p"].notna() & (df_e["p"] < ALPHA)]
-        print(f"  {measure} — {eff}: {len(sig_df)}/{n_valid} significant (p<{ALPHA})")
-
-        for _, row in sig_df.iterrows():
-            st = int(row["State"])
-            cm = cell_means(arr_raw, df_subj, st)
-            print(f"    {state_labels[st]}: "
-                  f"β={row.beta:+.4f}  t={row.t:+.3f}  p={row.p:.4f}  |  "
-                  f"HC_F={cm['mean_HC_Female']:.3f}  HC_M={cm['mean_HC_Male']:.3f}  "
-                  f"EA_F={cm['mean_EA_Female']:.3f}  EA_M={cm['mean_EA_Male']:.3f}")
-            sig_rows.append({
-                "Measure": measure, "Effect": eff,
-                "State": state_labels[st],
-                "beta": row.beta, "t": row.t, "p": row.p,
-                **cm,
+            rows.append({
+                "Measure": measure, "Condition": condition, "Effect": eff,
+                "State": state_labels[st], "state_idx": st,
+                "beta": row.beta, "t": row.t, "p": row.p, "n": row.n,
+                **cell_means(arr_raw, df_subj, st),
             })
+    return rows
 
-    return sig_rows
+
+def add_fdr(df):
+    """Add q_family (within Effect × Measure) and q_global columns to the master table.
+
+    Nuisance terms get NaN — they are covariates of no interest, not hypotheses.
+    """
+    df["q_family"] = np.nan
+    df["q_global"] = np.nan
+
+    is_eff = df["Effect"].isin(_EFFECTS) & df["p"].notna()
+
+    for _, idx in df[is_eff].groupby(["Effect", "Measure"]).groups.items():
+        p = df.loc[idx, "p"].to_numpy()
+        df.loc[idx, "q_family"] = multipletests(p, alpha=FDR_ALPHA,
+                                                method="fdr_bh")[1]
+
+    idx_all = df.index[is_eff]
+    df.loc[idx_all, "q_global"] = multipletests(
+        df.loc[idx_all, "p"].to_numpy(), alpha=FDR_ALPHA, method="fdr_bh")[1]
+    return df
+
+
+_CSV_COLS = ["Effect", "State", "beta", "t", "p", "q_family", "q_global", "n",
+             "mean_HC_Female", "mean_HC_Male", "mean_EA_Female", "mean_EA_Male"]
 
 
 # ── Plotting helpers ──────────────────────────────────────────────────────────
@@ -190,13 +259,18 @@ _BOX_ORDER   = ["HC\nFemale", "HC\nMale", "EA\nFemale", "EA\nMale"]
 _BOX_PALETTE = {f"{g}\n{s}": _COLORS[(g, s)] for g, s in _COLORS}
 
 
-def _stars(p):
+def _stars(p, q=None):
+    """Stars from uncorrected p; a dagger marks survival of within-family FDR."""
     if pd.isna(p):
         return ""
-    return "***" if p < 0.001 else "**" if p < 0.01 else "*" if p < 0.05 else ""
+    s = "***" if p < 0.001 else "**" if p < 0.01 else "*" if p < 0.05 else ""
+    if s and q is not None and not pd.isna(q) and q < FDR_ALPHA:
+        s += "†"
+    return s
 
 
-def boxplot_2x2_states(arr_raw, df_subj, state_labels, ylabel, title, outpath, glm_results):
+def boxplot_2x2_states(arr_raw, df_subj, state_labels, ylabel, title, outpath,
+                       glm_results, qmap=None):
     """2×2 (Group × Sex) boxplot per state. Significant effects annotated in panel title."""
     K      = len(state_labels)
     n_cols = min(K, 4)
@@ -226,9 +300,10 @@ def boxplot_2x2_states(arr_raw, df_subj, state_labels, ylabel, title, outpath, g
         ax.set_ylabel(ylabel if i % n_cols == 0 else "")
 
         sig_parts = []
-        for eff in ["Group", "Sex", "Group:Sex"]:
+        for eff in _EFFECTS:
             p = glm_results[eff].loc[glm_results[eff]["State"] == i, "p"].iloc[0]
-            s = _stars(p)
+            q = qmap.get((eff, i)) if qmap else None
+            s = _stars(p, q)
             if s:
                 sig_parts.append(f"{eff}{s}")
         subtitle = f"\n{', '.join(sig_parts)}" if sig_parts else ""
@@ -274,36 +349,166 @@ meta_ids = [sid.replace("sub-", "") for sid in meta["subject_ids"]]
 df = pd.DataFrame({"pipeline_idx": range(len(meta_ids)), "ID": meta_ids})
 df = df.merge(covars[["ID", "Group", "Sex", "Age"]], on="ID", how="left")
 
+# ── Motion / frame-retention QC ───────────────────────────────────────────────
+print("\nComputing head-motion QC from fMRIPrep confounds...")
+qc = load_motion_qc(meta)
+qc.to_csv(f"{RESULTS_DIR}/group_stats_qc.csv", index=False)
+print(f"  Saved {RESULTS_DIR}/group_stats_qc.csv")
+df = df.merge(qc, on="ID", how="left")
+
 n_missing = df["Group"].isna().sum()
 if n_missing > 0:
     print(f"  WARNING: {n_missing} subject(s) missing from Covars.csv — excluded: "
           f"{df.loc[df.Group.isna(), 'ID'].tolist()}")
-
-df       = df[df["Group"].notna()].reset_index(drop=True)
-pipe_idx = df["pipeline_idx"].values
+df = df[df["Group"].notna()].reset_index(drop=True)
 df["Sex"]   = df["Sex"].str.strip()
 df["Group"] = df["Group"].str.strip()
-df_subj     = df.reset_index(drop=True)
+
+# Motion imbalance across groups, before exclusions — the reason mean_fd is in the model.
+fd_hc = df.loc[df.Group == "HC", "mean_fd"]
+fd_ea = df.loc[df.Group == "EA", "mean_fd"]
+print(f"  mean FD:  HC={fd_hc.mean():.3f} mm   EA={fd_ea.mean():.3f} mm")
+print(f"  frames retained:  HC={df.loc[df.Group=='HC','frac_retained'].mean()*100:.1f}%"
+      f"   EA={df.loc[df.Group=='EA','frac_retained'].mean()*100:.1f}%")
+
+low = df["frac_retained"] < MIN_FRAC_FRAMES
+qc_exclusions = [
+    f"{row.ID} ({row.Group}/{row.Sex}, {row.frac_retained*100:.1f}% frames kept, "
+    f"mean FD={row.mean_fd:.3f} mm)"
+    for row in df[low].sort_values("frac_retained").itertuples()
+]
+if low.any():
+    print(f"\n  Excluding {int(low.sum())} subject(s) retaining <{MIN_FRAC_FRAMES:.0%} "
+          f"of frames after scrubbing:")
+    for note in qc_exclusions:
+        print(f"    {note}")
+
+df_subj  = df[~low].reset_index(drop=True)
+pipe_idx = df_subj["pipeline_idx"].values
 
 n_hc = (df_subj["Group"] == "HC").sum()
 n_ea = (df_subj["Group"] == "EA").sum()
 n_m  = (df_subj["Sex"] == "Male").sum()
 n_f  = (df_subj["Sex"] == "Female").sum()
-print(f"  {len(df_subj)} subjects:  HC={n_hc}  EA={n_ea}  |  Male={n_m}  Female={n_f}")
-print(f"  Model: y ~ Age + Group + Sex + Group:Sex  (ref: HC, Female)\n")
+print(f"\n  Analysis sample: {len(df_subj)} subjects:  "
+      f"HC={n_hc}  EA={n_ea}  |  Male={n_m}  Female={n_f}")
+print(f"  Model: y ~ Age + mean_fd + Group + Sex + Group:Sex  (ref: HC, Female)\n")
 
-all_sig_rows = []   # uncorrected p < ALPHA across all measures
+master_rows  = []   # long-format results for every measure
+glm_store    = {}   # {measure: (glm_results, arr_raw)} for plotting after FDR
+sens_rows    = []   # motion sensitivity: same model with and without mean_fd
+
+
+def sensitivity(arr_raw, measure, state_labels):
+    """Refit without mean_fd on the identical subject set, for auditability."""
+    g_no = run_glm_per_state(arr_raw, df_subj, formula=_FORMULA_BASE)
+    g_yes = glm_store[measure][0]
+    for eff in _EFFECTS:
+        for st in range(arr_raw.shape[1]):
+            a = g_no[eff].iloc[st]
+            b = g_yes[eff].iloc[st]
+            sens_rows.append({
+                "Measure": measure, "Effect": eff, "State": state_labels[st],
+                "t_without_motion": a.t, "p_without_motion": a.p,
+                "t_with_motion":    b.t, "p_with_motion":    b.p,
+            })
+
 
 # ── Overall OCR ───────────────────────────────────────────────────────────────
 print("=== Overall OCR ===")
 ocr_raw = r["ocr"][pipe_idx]
 ocr_glm = run_glm_per_state(ocr_raw, df_subj)
-all_sig_rows += collect_results(ocr_glm, ocr_raw, df_subj, state_labels, "OCR_overall")
-save_glm_csv(ocr_glm, ocr_raw, df_subj, state_labels,
-             f"{RESULTS_DIR}/group_stats_ocr.csv")
+glm_store["OCR_overall"] = (ocr_glm, ocr_raw)
+master_rows += to_long(ocr_glm, ocr_raw, df_subj, state_labels, "OCR_overall")
+sensitivity(ocr_raw, "OCR_overall", state_labels)
+
+# ── Dwell times ───────────────────────────────────────────────────────────────
+print("=== Dwell Times ===")
+dwell_raw = r["dwell_times"][pipe_idx]
+dwell_glm = run_glm_per_state(dwell_raw, df_subj)
+glm_store["Dwell"] = (dwell_glm, dwell_raw)
+master_rows += to_long(dwell_glm, dwell_raw, df_subj, state_labels, "Dwell")
+sensitivity(dwell_raw, "Dwell", state_labels)
+
+# ── Trajectory entropy ────────────────────────────────────────────────────────
+print("=== Trajectory Entropy ===")
+ent_raw  = r["entropy_scalar"][pipe_idx].copy().astype(float)
+ent_madz = mad_zscore(ent_raw)
+ent_outliers = np.where(np.abs(ent_madz) > OUTLIER_Z)[0]
+entropy_exclusions = []
+for idx in ent_outliers:
+    sid = df_subj.loc[idx, "ID"]
+    entropy_exclusions.append(
+        f"{sid} (MAD-z={ent_madz[idx]:.1f}, value={ent_raw[idx]:.2e})")
+    print(f"  Entropy outlier excluded: {sid}  "
+          f"value={ent_raw[idx]:.3e}  MAD-z={ent_madz[idx]:.1f}")
+ent_raw[ent_outliers] = np.nan
+
+ent_arr = ent_raw.reshape(-1, 1)
+ent_glm = run_glm_per_state(ent_arr, df_subj)
+glm_store["Entropy"] = (ent_glm, ent_arr)
+master_rows += to_long(ent_glm, ent_arr, df_subj, ["Entropy"], "Entropy")
+sensitivity(ent_arr, "Entropy", ["Entropy"])
+
+# ── Per-condition OCR ─────────────────────────────────────────────────────────
+print("=== Per-condition OCR ===")
+for cond in CONDITIONS:
+    key = f"ocr_cond_{cond}"
+    if key not in r:
+        print(f"  SKIP: {key} not in hmm_results.npz")
+        continue
+    arr_c = r[key][pipe_idx]
+    glm_c = run_glm_per_state(arr_c, df_subj)
+    glm_store[f"OCR_{cond}"] = (glm_c, arr_c)
+    master_rows += to_long(glm_c, arr_c, df_subj, state_labels,
+                           f"OCR_{cond}", condition=cond)
+
+# ── FDR ───────────────────────────────────────────────────────────────────────
+print("\n=== Multiple-comparison correction ===")
+master = add_fdr(pd.DataFrame(master_rows))
+
+n_tests = int(master["Effect"].isin(_EFFECTS).sum())
+n_nom   = int((master["p"] < ALPHA).sum())
+n_fam   = int((master["q_family"] < FDR_ALPHA).sum())
+n_glob  = int((master["q_global"] < FDR_ALPHA).sum())
+print(f"  {n_tests} hypothesis tests (Group / Sex / Group:Sex)")
+print(f"  nominal p<{ALPHA}: {n_nom}   (expected by chance: {ALPHA * n_tests:.1f})")
+print(f"  survive within-family BH-FDR (q<{FDR_ALPHA}): {n_fam}")
+print(f"  survive global BH-FDR (q<{FDR_ALPHA}):        {n_glob}")
+
+# Lookup for boxplot annotation: (measure, effect, state_idx) -> q_family
+_q = {(row.Measure, row.Effect, row.state_idx): row.q_family
+      for row in master.itertuples()}
+
+
+def qmap_for(measure):
+    return {(e, s): _q.get((measure, e, s)) for e in _EFFECTS for s in range(K)}
+
+
+# ── Per-measure CSVs, boxplots and heatmaps ───────────────────────────────────
+print("\n=== Writing per-measure outputs ===")
+
+for measure, path in [("OCR_overall", "group_stats_ocr.csv"),
+                      ("Dwell",       "group_stats_dwell.csv"),
+                      ("Entropy",     "group_stats_entropy.csv")]:
+    master[master.Measure == measure][_CSV_COLS].to_csv(
+        f"{RESULTS_DIR}/{path}", index=False)
+    print(f"  Saved {RESULTS_DIR}/{path}")
+
+cond_tbl = master[master.Measure.str.startswith("OCR_")
+                  & (master.Measure != "OCR_overall")]
+cond_tbl[["Condition"] + _CSV_COLS].to_csv(
+    f"{RESULTS_DIR}/group_stats_ocr_cond.csv", index=False)
+print(f"  Saved {RESULTS_DIR}/group_stats_ocr_cond.csv  ({len(cond_tbl)} rows)")
+
+pd.DataFrame(sens_rows).to_csv(
+    f"{RESULTS_DIR}/group_stats_motion_sensitivity.csv", index=False)
+print(f"  Saved {RESULTS_DIR}/group_stats_motion_sensitivity.csv")
+
 boxplot_2x2_states(ocr_raw, df_subj, state_labels, "OCR",
                    "Overall State Occupancy Rate",
-                   f"{RESULTS_DIR}/boxplots_ocr_overall.svg", ocr_glm)
+                   f"{RESULTS_DIR}/boxplots_ocr_overall.svg", ocr_glm,
+                   qmap_for("OCR_overall"))
 tstat_heatmap(
     np.array([ocr_glm[e]["t"].values for e in _PARAM]),
     list(_PARAM.keys()), state_labels,
@@ -311,42 +516,16 @@ tstat_heatmap(
     f"{RESULTS_DIR}/heatmap_ocr_tstat.svg",
 )
 
-# ── Dwell times ───────────────────────────────────────────────────────────────
-print("\n=== Dwell Times ===")
-dwell_raw = r["dwell_times"][pipe_idx]
-dwell_glm = run_glm_per_state(dwell_raw, df_subj)
-all_sig_rows += collect_results(dwell_glm, dwell_raw, df_subj, state_labels, "Dwell")
-save_glm_csv(dwell_glm, dwell_raw, df_subj, state_labels,
-             f"{RESULTS_DIR}/group_stats_dwell.csv")
 boxplot_2x2_states(dwell_raw, df_subj, state_labels, "Mean dwell (TRs)",
                    "State Dwell Time",
-                   f"{RESULTS_DIR}/boxplots_dwell.svg", dwell_glm)
+                   f"{RESULTS_DIR}/boxplots_dwell.svg", dwell_glm,
+                   qmap_for("Dwell"))
 tstat_heatmap(
     np.array([dwell_glm[e]["t"].values for e in _PARAM]),
     list(_PARAM.keys()), state_labels,
     "Dwell Time — t-statistics\n(positive = EA > HC  /  Male > Female)",
     f"{RESULTS_DIR}/heatmap_dwell_tstat.svg",
 )
-
-# ── Trajectory entropy ────────────────────────────────────────────────────────
-print("\n=== Trajectory Entropy ===")
-ent_raw  = r["entropy_scalar"][pipe_idx].copy().astype(float)
-ent_madz = mad_zscore(ent_raw)
-ent_outliers = np.where(np.abs(ent_madz) > OUTLIER_Z)[0]
-entropy_exclusions = []
-if len(ent_outliers) > 0:
-    for idx in ent_outliers:
-        sid = df_subj.loc[idx, "ID"]
-        entropy_exclusions.append(f"{sid} (MAD-z={ent_madz[idx]:.1f}, value={ent_raw[idx]:.2e})")
-        print(f"  Entropy outlier excluded: {sid}  "
-              f"value={ent_raw[idx]:.3e}  MAD-z={ent_madz[idx]:.1f}")
-    ent_raw[ent_outliers] = np.nan
-
-ent_arr = ent_raw.reshape(-1, 1)
-ent_glm = run_glm_per_state(ent_arr, df_subj)
-all_sig_rows += collect_results(ent_glm, ent_arr, df_subj, ["Entropy"], "Entropy")
-save_glm_csv(ent_glm, ent_arr, df_subj, ["Entropy"],
-             f"{RESULTS_DIR}/group_stats_entropy.csv")
 
 # Entropy 2×2 boxplot (single panel)
 fig_e, ax_e = plt.subplots(figsize=(4.5, 4))
@@ -361,8 +540,8 @@ sns.boxplot(data=pd.DataFrame(rows_e), x="label", y="value",
             order=_BOX_ORDER, palette=_BOX_PALETTE,
             ax=ax_e, width=0.55, linewidth=1.0,
             flierprops=dict(marker="o", markersize=3, alpha=0.5))
-sig_ent = [f"{e}{_stars(ent_glm[e]['p'].iloc[0])}"
-           for e in _PARAM if _stars(ent_glm[e]["p"].iloc[0])]
+sig_ent = [f"{e}{_stars(ent_glm[e]['p'].iloc[0], _q.get(('Entropy', e, 0)))}"
+           for e in _EFFECTS if _stars(ent_glm[e]["p"].iloc[0])]
 subtitle  = f"\n{', '.join(sig_ent)}" if sig_ent else ""
 excl_note = f"\n(n={len(ent_outliers)} outlier(s) excluded)" if ent_outliers.size else ""
 ax_e.set_title(f"Trajectory Entropy{subtitle}{excl_note}", fontsize=10)
@@ -373,44 +552,16 @@ plt.savefig(f"{RESULTS_DIR}/boxplot_entropy.svg", format="svg", bbox_inches="tig
 plt.close()
 print(f"  Saved {RESULTS_DIR}/boxplot_entropy.svg")
 
-# ── Per-condition OCR ─────────────────────────────────────────────────────────
-print("\n=== Per-condition OCR ===")
-cond_rows_all = []   # all results → full CSV
-t_cond = {e: np.full((len(CONDITIONS), K), np.nan) for e in _PARAM}
-
-for ci, cond in enumerate(CONDITIONS):
-    key = f"ocr_cond_{cond}"
-    if key not in r:
-        print(f"  SKIP: {key} not in hmm_results.npz")
-        continue
-    arr_c = r[key][pipe_idx]
-    glm_c = run_glm_per_state(arr_c, df_subj)
-    for e in _PARAM:
-        t_cond[e][ci] = glm_c[e]["t"].values
-
-    all_sig_rows += collect_results(glm_c, arr_c, df_subj, state_labels, f"OCR_{cond}")
-
-    for eff, df_e in glm_c.items():
-        for _, row in df_e.iterrows():
-            st = int(row["State"])
-            cm = cell_means(arr_c, df_subj, st)
-            cond_rows_all.append({
-                "Condition": cond, "Effect": eff,
-                "State": state_labels[st],
-                "beta": row.beta, "t": row.t,
-                "p": row.p,
-                **cm,
-            })
-
-pd.DataFrame(cond_rows_all).to_csv(
-    f"{RESULTS_DIR}/group_stats_ocr_cond.csv", index=False)
-print(f"  Saved {RESULTS_DIR}/group_stats_ocr_cond.csv  "
-      f"({len(cond_rows_all)} rows)")
-
+# Per-condition t-stat heatmaps
 for e in _PARAM:
+    t_mat = np.full((len(CONDITIONS), K), np.nan)
+    for ci, cond in enumerate(CONDITIONS):
+        sub = master[(master.Measure == f"OCR_{cond}") & (master.Effect == e)]
+        for row in sub.itertuples():
+            t_mat[ci, row.state_idx] = row.t
     safe = e.replace(":", "x").replace(" ", "")
     tstat_heatmap(
-        t_cond[e], CONDITIONS, state_labels,
+        t_mat, CONDITIONS, state_labels,
         f"Per-condition OCR — {e} t-statistics\n"
         f"(positive = EA > HC  /  Male > Female)",
         f"{RESULTS_DIR}/heatmap_ocr_cond_{safe}_tstat.svg",
@@ -419,48 +570,92 @@ for e in _PARAM:
 # ── Summary files ─────────────────────────────────────────────────────────────
 print("\n=== Summary ===")
 
-threshold_str = f"uncorrected p < {ALPHA}"
-summary_df = pd.DataFrame(all_sig_rows) if all_sig_rows else pd.DataFrame()
-summary_df.to_csv(f"{RESULTS_DIR}/group_stats_summary.csv", index=False)
+sig = master[master["Effect"].isin(_EFFECTS) & (master["p"] < ALPHA)].copy()
+sig = sig.sort_values("p")
+sig[["Measure", "Condition"] + _CSV_COLS].to_csv(
+    f"{RESULTS_DIR}/group_stats_summary.csv", index=False)
 
-# ── Build text report ─────────────────────────────────────────────────────────
+fdr_hits = sig[sig["q_family"] < FDR_ALPHA]
+
+
+def _fmt(row):
+    q = f"q_fam={row.q_family:.4f}" if not pd.isna(row.q_family) else "q_fam=  n/a"
+    return (f"    {row.Measure:<18} {row.State:<9} "
+            f"β={row.beta:+.4f}  t={row.t:+.3f}  p={row.p:.4f}  {q}  "
+            f"|  HC_F={row.mean_HC_Female:.3f}  HC_M={row.mean_HC_Male:.3f}  "
+            f"EA_F={row.mean_EA_Female:.3f}  EA_M={row.mean_EA_Male:.3f}")
+
+
 W = 72
 lines = [
     "=" * W,
     "GROUP STATISTICS SUMMARY",
     f"  N={len(df_subj)}  |  HC={n_hc}  EA={n_ea}  |  Male={n_m}  Female={n_f}",
-    f"  Model: y ~ Age + Group + Sex + Group:Sex",
-    f"  References: HC, Female  |  Threshold: uncorrected p < {ALPHA}",
+    "  Model: y ~ Age + mean_fd + Group + Sex + Group:Sex",
+    "  References: HC, Female",
+    f"  {n_tests} hypothesis tests  |  BH-FDR q<{FDR_ALPHA} (primary), "
+    f"uncorrected p<{ALPHA} (secondary)",
     "=" * W,
+    "",
+    "── PRIMARY: survives Benjamini-Hochberg FDR " + "─" * (W - 44),
+    f"  Within Effect × Measure family:  {n_fam} of {n_tests} tests",
+    f"  Across all tests at once:        {n_glob} of {n_tests} tests",
+    "",
 ]
 
-if not all_sig_rows:
-    lines.append("No significant effects found (neither FDR nor uncorrected p<0.05).")
+if len(fdr_hits) == 0:
+    lines.append("  No effect survives within-family FDR correction.")
 else:
-    by_measure = {}
-    for row in all_sig_rows:
-        by_measure.setdefault(row["Measure"], {}).setdefault(row["Effect"], []).append(row)
+    for eff in _EFFECTS:
+        rows = fdr_hits[fdr_hits.Effect == eff]
+        if len(rows) == 0:
+            continue
+        lines.append(f"  {eff}:")
+        lines += [_fmt(row) for row in rows.itertuples()]
 
-    for measure, eff_dict in by_measure.items():
-        lines.append(f"\n── {measure} " + "─" * max(1, W - 4 - len(measure)))
-        for eff, rows in eff_dict.items():
-            lines.append(f"  {eff}:")
-            for row in rows:
-                lines.append(
-                    f"    {row['State']:<12}  "
-                    f"β={row['beta']:+.4f}  t={row['t']:+.3f}  p={row['p']:.4f}  "
-                    f"|  HC_F={row['mean_HC_Female']:.3f}  HC_M={row['mean_HC_Male']:.3f}  "
-                    f"EA_F={row['mean_EA_Female']:.3f}  EA_M={row['mean_EA_Male']:.3f}"
-                )
+lines += [
+    "",
+    "── SECONDARY: nominally significant, uncorrected " + "─" * (W - 49),
+    f"  {n_nom} of {n_tests} tests reach p<{ALPHA}; "
+    f"{ALPHA * n_tests:.1f} are expected by chance alone.",
+    "  Treat anything below that is not also marked q_fam<0.05 as exploratory.",
+    "",
+]
 
-# Entropy exclusion note
+if len(sig) == 0:
+    lines.append("  None.")
+else:
+    for eff in _EFFECTS:
+        rows = sig[sig.Effect == eff]
+        if len(rows) == 0:
+            continue
+        lines.append(f"  {eff}:")
+        lines += [_fmt(row) for row in rows.itertuples()]
+
+# QC exclusions
+lines += ["", "── Quality-control exclusions " + "─" * (W - 30)]
+if qc_exclusions:
+    lines.append(f"  Frame retention < {MIN_FRAC_FRAMES:.0%} "
+                 f"({len(qc_exclusions)} subject(s), excluded from all analyses):")
+    lines += [f"    {note}" for note in qc_exclusions]
+else:
+    lines.append(f"  Frame retention < {MIN_FRAC_FRAMES:.0%}: none.")
 if entropy_exclusions:
-    lines += [
-        "",
-        "── Entropy outlier exclusions " + "─" * (W - 30),
-    ]
-    for note in entropy_exclusions:
-        lines.append(f"  {note}")
+    lines.append(f"  Entropy MAD-z > {OUTLIER_Z} "
+                 f"({len(entropy_exclusions)} subject(s), entropy analysis only):")
+    lines += [f"    {note}" for note in entropy_exclusions]
+
+lines += [
+    "",
+    "── Head motion " + "─" * (W - 15),
+    f"  Mean FD before exclusions:  HC={fd_hc.mean():.3f} mm   EA={fd_ea.mean():.3f} mm",
+    f"  Mean FD in analysis sample: "
+    f"HC={df_subj.loc[df_subj.Group=='HC','mean_fd'].mean():.3f} mm   "
+    f"EA={df_subj.loc[df_subj.Group=='EA','mean_fd'].mean():.3f} mm",
+    "  Motion is imbalanced between groups, so mean FD is a covariate in every",
+    "  model. group_stats_motion_sensitivity.csv reports each effect with and",
+    "  without that term on the identical subject set.",
+]
 
 # Output file descriptions
 lines += [
@@ -473,8 +668,10 @@ lines += [
     "  ─────────────────────────────────────────────────────────────────",
     "  group_stats_ocr.csv",
     "    All states × all effects for overall state occupancy rate.",
-    "    Columns: Effect, State, beta, t, p,",
+    "    Columns: Effect, State, beta, t, p, q_family, q_global, n,",
     "             mean_HC_Female, mean_HC_Male, mean_EA_Female, mean_EA_Male",
+    "    Effect 'Motion' is the mean-FD nuisance term: it is reported for QC",
+    "    but excluded from both FDR families (q columns are blank for it).",
     "",
     "  group_stats_dwell.csv",
     "    Same structure as above, for mean dwell time (TRs).",
@@ -485,40 +682,54 @@ lines += [
     "",
     "  group_stats_ocr_cond.csv",
     "    Per-condition OCR results. Extra column: Condition.",
-    "    8 conditions × 8 states × 3 effects = 192 rows.",
-    f"    {len(CONDITIONS)} conditions × {K} states × {len(_PARAM)} effects = "
+    f"    {len(CONDITIONS)} conditions × {K} states × {len(_PARAM)} terms = "
     f"{len(CONDITIONS) * K * len(_PARAM)} rows.",
-    "    NaN in p/t/q indicates insufficient data in that state/condition.",
+    "    NaN in t/p/q indicates insufficient data in that state/condition.",
+    "    NOTE: subjects whose runs have no events.tsv contribute no frames to any",
+    "    condition, so n is smaller here than for the overall measures.",
+    "",
+    "  group_stats_motion_sensitivity.csv",
+    "    Every effect fitted twice on the identical subject set — with and",
+    "    without the mean-FD covariate. Columns: t/p_without_motion,",
+    "    t/p_with_motion. Large shifts mean the effect was motion-driven.",
+    "",
+    "  group_stats_qc.csv",
+    "    Per-subject QC: n_frames_kept, n_frames_total, frac_retained, mean_fd.",
+    "    Covers all subjects, including those excluded from the models.",
     "",
     "  group_stats_summary.csv",
-    f"    Significant findings only ({threshold_str}).",
-    "    Same columns as above plus Measure.",
+    f"    Findings at uncorrected p<{ALPHA}, with q_family/q_global alongside.",
+    "    Same columns as above plus Measure and Condition.",
     "",
     "  group_stats_summary.txt  (this file)",
     "",
     "  BOXPLOTS",
     "  ─────────────────────────────────────────────────────────────────",
     "  boxplots_ocr_overall.svg  /  boxplots_dwell.svg  /  boxplot_entropy.svg",
-    "    Layout: one panel per brain state (2 rows × 4 cols for K=8).",
+    f"    Layout: one panel per brain state ({(K + min(K,4) - 1)//min(K,4)} row(s) "
+    f"× {min(K, 4)} col(s) for K={K}).",
     "    Four boxes per panel: HC-Female, HC-Male, EA-Female, EA-Male.",
     "    Color: light blue = HC Female, dark blue = HC Male,",
     "           light red  = EA Female, dark red  = EA Male.",
-    "    Panel title shows significant effects (uncorrected p): * p<0.05, ** p<0.01, *** p<0.001.",
-    "    Boxes show raw (non-residualized) data; tests control for Age.",
+    "    Panel title stars use uncorrected p: * p<0.05, ** p<0.01, *** p<0.001.",
+    "    A dagger (†) marks effects that also survive within-family FDR.",
+    "    Boxes show raw (non-residualized) data; tests control for Age and mean FD.",
     "",
     "  HEATMAPS",
     "  ─────────────────────────────────────────────────────────────────",
     "  heatmap_ocr_tstat.svg  /  heatmap_dwell_tstat.svg",
-    "    Rows = effects (Group, Sex, Group:Sex), columns = brain states.",
+    "    Rows = model terms (Group, Sex, Group:Sex, Motion), columns = states.",
     "    Color = t-statistic: red = positive (EA>HC or Male>Female),",
     "                         blue = negative (HC>EA or Female>Male).",
-    "    Numbers in cells are the raw t-values.",
+    "    The Motion row shows how strongly head motion still predicts each",
+    "    measure after exclusions — read it as QC, not as a finding.",
     "",
     "  heatmap_ocr_cond_Group_tstat.svg",
     "  heatmap_ocr_cond_Sex_tstat.svg",
     "  heatmap_ocr_cond_GroupxSex_tstat.svg",
+    "  heatmap_ocr_cond_Motion_tstat.svg",
     "    Rows = stimulus conditions, columns = brain states.",
-    "    One heatmap per effect. Same color convention as above.",
+    "    One heatmap per term. Same color convention as above.",
     "    Use these to identify which condition × state combinations drive",
     "    the overall effects seen in heatmap_ocr_tstat.svg.",
     "",
@@ -526,13 +737,20 @@ lines += [
     "  ─────────────────────────────────────────────────────────────────",
     "  β (beta):  OLS regression coefficient.",
     "             Group: positive = EA spends more time in that state than HC",
-    "                    (at the reference Sex = Female, controlling for Age).",
+    "                    (at the reference Sex = Female, controlling for Age",
+    "                    and mean FD).",
     "             Sex:   positive = Males spend more time than Females",
-    "                    (at the reference Group = HC, controlling for Age).",
+    "                    (at the reference Group = HC).",
     "             Group:Sex: positive = the EA>HC difference is larger in Males.",
     "  t:         t-statistic (signed). Larger |t| = stronger effect.",
     "  p:         Uncorrected two-sided p-value.",
-    "  */*/***: Significance stars based on uncorrected p in boxplot titles.",
+    "  q_family:  BH-FDR within this Effect × Measure family. PRIMARY criterion.",
+    "  q_global:  BH-FDR across every test in this script.",
+    "  n:         Subjects contributing to that model fit.",
+    "",
+    "  CAVEAT: for a given measure the K state occupancies sum to 1, so the K",
+    "  tests in each family are not independent — a rise in one state forces a",
+    "  fall elsewhere. Read the K states as one pattern, not K separate results.",
     "=" * W,
 ]
 

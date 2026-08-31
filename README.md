@@ -1,10 +1,14 @@
 # ALC_CAP — Brain-State Dynamics in Fear Learning
 
-Analysis pipeline for a fear learning fMRI study. Extracts BOLD time series from
-fMRIPrep derivatives, computes functional connectivity (FC), characterizes
-brain-state dynamics with a Hidden Markov Model (HMM), and tests for group
-differences (HC vs EA) in state occupancy, dwell time, and transition structure
-across stimulus conditions (FearCue, FearImage, NeutralCue, NeutralImage, etc.).
+Analysis pipeline for a fear learning fMRI study in Alcohol Use Disorder.
+Extracts BOLD time series from fMRIPrep derivatives, computes functional
+connectivity (FC), characterizes brain-state dynamics with a Hidden Markov Model
+(HMM), and tests for group differences in state occupancy, dwell time, and
+transition structure across stimulus conditions (FearCue, FearImage, NeutralCue,
+NeutralImage, etc.).
+
+**Groups:** `HC` = Healthy Control, `EA` = Early Abstinence (recently abstinent
+AUD patients). EA is an abstinence stage, not a childhood-adversity variable.
 
 ---
 
@@ -136,10 +140,21 @@ indices on the pooled, z-scored frame matrix:
 - **Ray-Turi index** — lower is better
 - **Davies-Bouldin index** — lower is better
 
-**Outputs:** `ray_turi_vs_k.png`, `davies_bouldin_vs_k.png`
+**Outputs:** `ray_turi_vs_k.png`, `davies_bouldin_vs_k.png`,
+`cluster_selection_scores.csv` (the k-vs-index table, so the K choice is
+documented against numbers rather than eyeballed off a PNG).
 
 Inspect both plots and pick a `k` that minimizes both indices (look for the
 elbow). Set `K_STATES` in `04_hmm_dynamics.py` accordingly before continuing.
+
+> **Caveat on the current K.** In this dataset both indices are minimised at
+> **k = 2** (Ray-Turi 1.81, DB 2.65) and rise monotonically through k = 4
+> (Ray-Turi 3.81, DB 3.32) before plateauing — k = 4 is in fact a local
+> *maximum* of Ray-Turi. `K_STATES = 4` is therefore a judgment call, not a
+> data-driven optimum. The fitted solution bears this out: the four states are
+> two mirrored pairs, corr(State 0, State 3) = −0.99 and
+> corr(State 1, State 2) = −0.99, i.e. two bipolar axes rather than four
+> independent states. Interpret and report them as such.
 
 ---
 
@@ -191,30 +206,57 @@ python 05_group_stats.py
 ```
 
 Tests for group differences (HC vs EA) in brain-state dynamic measures using
-`Covars.csv` (ID, Group, Sex, Age-in-months). Age and Sex are included as
-covariates in all tests.
+`Covars.csv` (ID, Group, Sex, Age-in-months) and head-motion QC read from the
+fMRIPrep confounds TSVs.
 
-**Model (per state, per measure):** `y ~ Age + Group + Sex + Group:Sex`
+**Model (per state, per measure):** `y ~ Age + mean_fd + Group + Sex + Group:Sex`
 
 - `Age`: covariate of no interest
+- `mean_fd`: covariate of no interest — mean framewise displacement (mm)
 - `Group`: HC vs EA (reference = HC); t-test → EA > HC?
 - `Sex`: Female vs Male (reference = Female); t-test → Male > Female?
 - `Group:Sex`: interaction — does the HC/EA difference vary by Sex?
 
-FDR correction: Benjamini-Hochberg within each effect × measure family (e.g.
-Group effect on OCR = 8 simultaneous tests for K=8 states). If no effects
-survive FDR, the summary falls back to reporting uncorrected p < 0.05.
+**Head motion is confounded with Group in this sample.** EA subjects move more
+(mean FD 0.253 vs 0.172 mm, t = −3.45, p = 0.0008) and retain fewer frames after
+scrubbing (85% vs 97%, Mann-Whitney p = 0.0006); every subject retaining < 75%
+of frames is EA. State occupancy and dwell time are motion-sensitive, so the
+script:
+
+1. drops subjects retaining < `MIN_FRAC_FRAMES` (0.75) of frames — 8 subjects,
+   all EA, leaving n = 88;
+2. carries `mean_fd` as a covariate in every model, reported as a `Motion` row
+   for QC but never entered into an FDR family or the findings summary;
+3. writes `group_stats_motion_sensitivity.csv`, refitting every effect *without*
+   the motion term on the identical subject set, so the covariate's influence is
+   auditable rather than asserted.
+
+FDR correction: Benjamini-Hochberg, computed two ways and reported side by side
+as `q_family` (within each effect × measure family — e.g. the Group effect on
+OCR is K simultaneous tests) and `q_global` (across every test in the script).
+The report leads with FDR survivors; nominal p < 0.05 results appear in a
+clearly-labelled secondary block that states how many are expected by chance.
 
 Entropy outlier handling: subjects with |MAD-z| > 3.5 on trajectory entropy
-are excluded from the entropy analysis and flagged in the report.
+are excluded from the entropy analysis and flagged in the report. Note the
+tested entropy scalar is the **un**normalised trajectory entropy; only the
+matrix plotted in step 4 is normalised.
+
+> **Non-independence.** For a given measure the K state occupancies sum to 1, so
+> the K tests within a family are not independent — a rise in one state forces a
+> fall elsewhere. Read the K states as one pattern, not K separate results.
 
 **Outputs (all in `Results/`):**
-- `group_stats_ocr.csv` — all states × all effects, overall OCR
-- `group_stats_dwell.csv` — all states × all effects, dwell times
-- `group_stats_entropy.csv` — all effects, trajectory entropy scalar
-- `group_stats_ocr_cond.csv` — all conditions × states × effects (8 conditions
-  × K states × 3 effects, e.g. 96 rows for K=4)
-- `group_stats_summary.csv` — significant findings only (FDR or nominal fallback)
+- `group_stats_ocr.csv` — all states × all terms, overall OCR. Columns include
+  `beta, t, p, q_family, q_global, n` plus the four Group × Sex cell means
+- `group_stats_dwell.csv` — all states × all terms, dwell times
+- `group_stats_entropy.csv` — all terms, trajectory entropy scalar
+- `group_stats_ocr_cond.csv` — all conditions × states × terms (8 conditions
+  × K states × 4 terms = 128 rows for K=4)
+- `group_stats_qc.csv` — per-subject `n_frames_kept, n_frames_total,
+  frac_retained, mean_fd`, covering excluded subjects too
+- `group_stats_motion_sensitivity.csv` — every effect with and without `mean_fd`
+- `group_stats_summary.csv` — findings at uncorrected p<0.05, with q alongside
 - `group_stats_summary.txt` — formatted report with results, output descriptions,
   and instructions for reading the plots
 - `boxplots_ocr_overall.svg`, `boxplots_dwell.svg`, `boxplot_entropy.svg` —
@@ -222,7 +264,29 @@ are excluded from the entropy analysis and flagged in the report.
 - `heatmap_ocr_tstat.svg`, `heatmap_dwell_tstat.svg` —
   t-statistic heatmaps (rows = effects, cols = states)
 - `heatmap_ocr_cond_Group_tstat.svg`, `heatmap_ocr_cond_Sex_tstat.svg`,
-  `heatmap_ocr_cond_GroupxSex_tstat.svg` — per-condition × state t-stats
+  `heatmap_ocr_cond_GroupxSex_tstat.svg`, `heatmap_ocr_cond_Motion_tstat.svg` —
+  per-condition × state t-stats
+
+---
+
+### Step 6 — Spatial characterization of the states
+
+```bash
+python 06_state_characterization.py
+```
+
+Maps the HMM emission means back onto the atlas so the states can be described
+anatomically. Reads `hmm_means`/`hmm_covars`/`trans_mean` from
+`hmm_results.npz` — re-run step 4 first if those keys are absent.
+
+**Outputs:**
+- `state_{k}_brain.svg` — glass brain (4-panel `lyrz`) per state, shared
+  symmetric colour scale across states
+- `state_{k}_roi_barplot.svg` — 30-ROI horizontal bars, coloured by network
+- `state_network_heatmap.svg` — K states × 8 networks mean activation
+- `transition_matrix.svg` — labelled K×K transition probability heatmap
+- `state_roi_activations.csv` — 30 rows × (ROI meta + `State_0..State_{K-1}`)
+- `state_top_rois.csv` — top and bottom 10 ROIs per state
 
 ---
 
@@ -240,9 +304,10 @@ are excluded from the entropy analysis and flagged in the report.
 │
 ├── 01_extract_timeseries.py               # Step 1 — time series extraction
 ├── 02_fc.py                               # Step 2 — functional connectivity
-├── 03_cluster_selection.py               # Step 3 — pick k (Ray-Turi / DB)
-├── 04_hmm_dynamics.py                    # Step 4 — HMM, OCR, dwell, entropy
-├── 05_group_stats.py                     # Step 5 — HC vs EA group comparisons
+├── 03_cluster_selection.py                # Step 3 — pick k (Ray-Turi / DB)
+├── 04_hmm_dynamics.py                     # Step 4 — HMM, OCR, dwell, entropy
+├── 05_group_stats.py                      # Step 5 — HC vs EA group comparisons
+├── 06_state_characterization.py           # Step 6 — spatial maps of the states
 │
 └── Results/
     ├── time_series_task.npy              # Step 1 output
@@ -250,13 +315,18 @@ are excluded from the entropy analysis and flagged in the report.
     ├── fc_task.npy                       # Step 2 output
     ├── ray_turi_vs_k.png                 # Step 3 output
     ├── davies_bouldin_vs_k.png           # Step 3 output
+    ├── cluster_selection_scores.csv      # Step 3 output
     ├── Trans_task_mean.svg               # Step 4 output
     ├── Entropy_task_mean.svg             # Step 4 output
     ├── hmm_results.npz                   # Step 4 output
-    ├── group_stats_ocr.csv               # Step 5 output
-    ├── group_stats_dwell.csv             # Step 5 output
-    ├── group_stats_entropy.csv           # Step 5 output
-    └── boxplots_*.svg                    # Step 5 output
+    ├── group_stats_*.csv                 # Step 5 output (incl. qc, motion sensitivity)
+    ├── group_stats_summary.txt           # Step 5 output — start here
+    ├── boxplots_*.svg / heatmap_*.svg    # Step 5 output
+    ├── state_*_brain.svg                 # Step 6 output
+    ├── state_*_roi_barplot.svg           # Step 6 output
+    ├── state_network_heatmap.svg         # Step 6 output
+    ├── transition_matrix.svg             # Step 6 output
+    └── state_roi_activations.csv         # Step 6 output
 ```
 
 ---
@@ -276,24 +346,62 @@ CAP_Data/
         └── *_task-unpredictablethreat_run-*_events.tsv
 ```
 
-Most subjects have events files under `CAP_Data/Subjects/sub-ALC*/func/`; a
-subset of individual runs lack one (68 of 381 run-sequences across the full
-N=96 sample as of the current data), and frames from those runs are labeled
-`unknown` in Step 4 rather than a stimulus condition.
+### Two dataset quirks worth knowing before you debug anything
+
+**1. `events.tsv` lives only in the raw tree.** fMRIPrep does not copy stimulus
+timings into `derivatives/`, so every subject's `derivatives/*/func/` listing
+looks identical whether or not their timings exist. Always check
+`CAP_Data/Subjects/<sub>/func/` when a subject shows up as `unknown`.
+
+**2. Seventeen subjects have no timings at all.** 68 of the 381 run-sequences
+lack an events file, and all 68 belong to the same **17 subjects**: ALC2006,
+2010, 2011, 2013, 2014, 2015, 2016, 2018, 2019, 2020, 2022, 2025, 2026, 2028,
+2030, 2031 and 2037. That ID range is perfectly contiguous — every subject
+between ALC2006 and ALC2037 is missing all four, and every subject outside it
+(ALC2001–2005, ALC2040 onward) has a complete set — which points to an
+enrolment wave whose timing files were never converted to BIDS. No `events.tsv`,
+`.mat` or logfile for them exists anywhere under `CAP_Data/`, so this cannot be
+recovered in code. Reassuringly it is **not confounded with Group** (10 EA /
+7 HC, χ² p = 0.95). Their frames are labeled `unknown` in Step 04 and they drop
+out of every per-condition OCR array, so per-condition analyses run on
+**n = 71** after the Step 05 QC exclusions, against n = 88 for the overall
+measures. Step 04 prints the affected subject IDs on every run.
+
+### Run 5 — present for 30 subjects, excluded on purpose
+
+30 of the 96 subjects (ALC2131 onward) have a fifth `unpredictablethreat` run,
+fully preprocessed and with a matching events file. It is **not** a repeat of
+the main task: its 48 events are exclusively `SurpriseCue`, `SurpriseFear` and
+`SurpriseNeutral`, trial types that appear nowhere in runs 1–4.
+`TASK_RUNS = ["1", "2", "3", "4"]` in Step 01 therefore excludes it
+deliberately, so that all 96 subjects contribute the same task conditions.
+Run-5 availability is not confounded with Group (19 EA / 11 HC, χ² p = 0.39).
+Analysing the Surprise condition is a separate study, not a change to
+`TASK_RUNS` — adding run 5 to the current design would mix a different
+manipulation into the HMM for less than a third of the sample.
+
+(`sub-ALC2005` carries an orphan `run-5_events.tsv` with no matching BOLD run.
+Nothing reads it; it is not evidence of a 5th run for that subject.)
 
 ---
 
 ## Re-running the pipeline
 
-After the recent changes (task-adapted bandpass filter, run-boundary fix,
-per-condition labeling), re-run scripts in this order:
+What has to be re-run depends on what you changed:
 
-| Script | Must re-run? | Reason |
-|--------|-------------|--------|
-| `01_extract_timeseries.py` | **Yes** | `low_pass` removed; produces new `time_series_task_meta.npz` |
-| `02_fc.py` | **Yes** | Consumes updated `time_series_task.npy` |
-| `03_cluster_selection.py` | Optional | K choice may shift slightly; skip if already confident in `K_STATES` |
-| `04_hmm_dynamics.py` | **Yes** | Requires `time_series_task_meta.npz`; per-run lengths and condition labeling are new |
+| You changed | Re-run |
+|-------------|--------|
+| The atlas (`Atlas/make_roi15_atlas.py`) or any Step 1 config | Everything, `01` onward |
+| `K_STATES` in `04` | `04`, `05`, `06` |
+| The statistical model, QC thresholds or FDR settings in `05` | `05` only |
+| Plot styling in `06` | `06` only |
+
+Steps `01` and `02` are the expensive ones (masking 381 runs); `03` is a few
+minutes; `04` through `06` run in well under a minute each. All random seeds are
+fixed (`KMEANS_SEED = 42`, `HMM_SEED = 1`), so re-running `04` on unchanged
+inputs reproduces the same state solution to floating-point precision — worth
+verifying against the previous `hmm_results.npz` if you touch that script, since
+a changed state ordering would silently invalidate every downstream label.
 
 ---
 

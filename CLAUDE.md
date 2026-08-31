@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Analysis pipeline for a fear learning fMRI study (N=96; groups: HC vs EA).
+Analysis pipeline for a fear learning fMRI study in Alcohol Use Disorder
+(N=96; groups: HC = Healthy Control vs EA = Early Abstinence).
 Extracts BOLD time series, computes functional connectivity, selects the number
 of brain states, characterizes brain-state dynamics (HMM: OCR, dwell time,
 transition matrices, trajectory entropy), and tests for HC vs EA group
@@ -25,10 +26,19 @@ python Atlas/make_roi15_atlas.py  # one-time, only if the atlas needs rebuilding
 python 01_extract_timeseries.py
 python 02_fc.py
 python 03_cluster_selection.py
-# inspect ray_turi_vs_k.png / davies_bouldin_vs_k.png, set K_STATES in 04_hmm_dynamics.py
+# inspect cluster_selection_scores.csv + the two PNGs, set K_STATES in 04_hmm_dynamics.py
 python 04_hmm_dynamics.py
 python 05_group_stats.py
+python 06_state_characterization.py
 ```
+
+**On the choice of K.** Both indices are minimised at k=2 and rise monotonically
+through k=4 before plateauing — neither supports the current `K_STATES = 4`,
+which is a judgment call, not a data-driven optimum. The fitted K=4 solution is
+two mirrored pairs: corr(State 0, State 3) = −0.99 and corr(State 1, State 2) =
+−0.99. Effectively two bipolar axes — a global co-activation axis (State 0 ↔ 3)
+and a vmPFC/rACC/hippocampus vs. dorsal-anterior-insula/dACC axis (State 1 ↔ 2).
+Report it that way rather than as four independent states.
 
 ## Analysis Pipeline
 
@@ -79,13 +89,31 @@ Output `hmm_results.npz` contains: `ocr` (overall), `dwell_times`
 condition.
 
 ### 5. `05_group_stats.py` — Group differences (HC vs EA)
-Loads `hmm_results.npz`, `time_series_task_meta.npz` (for subject IDs), and
-`Covars.csv`. Fits OLS per state: `y ~ Age + Group + Sex + Group:Sex`.
-Tests extracted: Group (EA vs HC), Sex (Male vs Female), Group:Sex interaction.
-FDR: Benjamini-Hochberg within each effect × measure family. Falls back to
-uncorrected p < 0.05 in the summary if nothing survives FDR.
+Loads `hmm_results.npz`, `time_series_task_meta.npz` (for subject IDs and run
+lengths), the fMRIPrep confounds TSVs (for framewise displacement), and
+`Covars.csv`. Fits OLS per state:
+`y ~ Age + mean_fd + Group + Sex + Group:Sex`.
+Tests extracted: Group (EA vs HC), Sex (Male vs Female), Group:Sex interaction,
+plus the mean-FD nuisance term (reported for QC, never treated as a finding).
+
+**Head motion is imbalanced between groups in this sample** — EA move more than
+HC (mean FD 0.253 vs 0.172 mm, p < 0.001) and retain fewer frames after
+scrubbing (85% vs 97%). OCR and dwell are motion-sensitive, so `mean_fd` is a
+covariate in every model and subjects retaining < `MIN_FRAC_FRAMES` (0.75) of
+their frames are dropped before any model is fitted. In the current data that
+excludes 8 subjects, all of them EA. `group_stats_motion_sensitivity.csv` refits
+every effect without the motion term on the identical subject set so the
+covariate's influence is auditable.
+
+FDR: Benjamini-Hochberg, computed two ways and reported side by side —
+`q_family` (within each effect × measure family) and `q_global` (across all
+tests at once). The summary leads with FDR survivors and reports nominal
+p < 0.05 in a clearly-labelled secondary block that states the chance
+expectation. The nuisance term is excluded from both families.
 
 Entropy outlier handling: subjects with |MAD-z| > 3.5 are excluded and flagged.
+Note the tested entropy scalar is the **un**normalised trajectory entropy
+(`trajectory_entropy(P).mean()`); only the plotted matrix is normalised.
 
 Measures tested: overall OCR, dwell time, trajectory entropy (scalar),
 per-condition OCR (FearCue, FearImage, NeutralCue, NeutralImage, etc.).
@@ -93,16 +121,50 @@ per-condition OCR (FearCue, FearImage, NeutralCue, NeutralImage, etc.).
 Key output: `group_stats_summary.txt` — human-readable report with all
 significant findings plus descriptions of every output file and plot.
 
+### 6. `06_state_characterization.py` — Spatial characterization of the states
+Maps the HMM emission means (`hmm_means`) back onto the atlas to show what each
+brain state looks like anatomically. Outputs glass-brain SVGs, per-state ROI bar
+charts grouped by network, a state × network activation heatmap, a labelled
+transition-matrix heatmap, and two CSVs (`state_roi_activations.csv`,
+`state_top_rois.csv`). Requires `hmm_means`/`hmm_covars` in `hmm_results.npz`.
+
 ## Data layout
 
-N=96 subjects across two groups: HC (Healthy Control) and EA (Early Adversity).
+N=96 subjects across two groups: HC (Healthy Control) and EA (Early Abstinence,
+i.e. recently abstinent Alcohol Use Disorder patients). This is an AUD study —
+EA is an abstinence stage, not a childhood-adversity variable.
 See `Covars.csv` for ID, Group, Sex, Age-in-months.
 
 - fMRIPrep derivatives: `CAP_Data/derivatives/sub-ALC*/func/`
 - Raw BIDS (events files): `CAP_Data/Subjects/sub-ALC*/func/*_events.tsv`
-- Both datasets live under the same `CAP_Data/` root. A subset of individual
-  runs lack an events file (68 of 381 run-sequences across N=96 as of the
-  current data); those frames are labeled `unknown` rather than a condition.
+- Both datasets live under the same `CAP_Data/` root. **`events.tsv` files exist
+  only in the raw BIDS tree** — fMRIPrep does not copy them into `derivatives/`,
+  so an identical-looking `derivatives/*/func/` listing tells you nothing about
+  whether a subject has stimulus timings.
+- All 68 of the 381 run-sequences that lack an events file belong to the same 17
+  subjects: **ALC2006 through ALC2037**. That range is perfectly contiguous —
+  every subject with an ID in it lacks events for *all* runs, and every subject
+  outside it (ALC2001–2005 and ALC2040+) has a complete set. It looks like an
+  enrolment/acquisition wave whose timing files were never converted to BIDS;
+  no `events.tsv`, `.mat`, or logfile for those subjects exists anywhere under
+  `CAP_Data/`, so this cannot be fixed in code. It is **not** confounded with
+  Group (10 EA / 7 HC, χ² p = 0.95). Their frames are labeled `unknown` and they
+  drop out of every per-condition OCR array entirely. Per-condition analyses
+  therefore run on n=71 after QC
+  exclusions, versus n=88 for the overall measures. `04_hmm_dynamics.py` prints
+  the affected subject IDs.
+- **Run-5 exists for 30 subjects and is deliberately excluded.** 30 of 96
+  subjects (ALC2131 onward) have a fifth `unpredictablethreat` run, fully
+  preprocessed by fMRIPrep and with a matching events file. It is *not* a repeat
+  of the main task: its 48 events are exclusively `SurpriseCue`,
+  `SurpriseFear` and `SurpriseNeutral` — a separate manipulation absent from
+  runs 1–4. `TASK_RUNS = ["1","2","3","4"]` in `01_extract_timeseries.py`
+  therefore excludes it on purpose, keeping the design balanced across all 96
+  subjects. Run-5 availability is not confounded with Group (19 EA / 11 HC,
+  χ² p = 0.39). If you ever want the Surprise condition, it is a separate
+  analysis, not a change to `TASK_RUNS`.
+- `sub-ALC2005` has an orphan `run-5_events.tsv` with no corresponding BOLD run.
+  Harmless — nothing reads it — but do not treat it as evidence of a 5th run.
 - Subject covariates: `Covars.csv` — columns: ID (e.g. ALC2138), Group (HC/EA),
   Sex (Male/Female), Age (months).
 

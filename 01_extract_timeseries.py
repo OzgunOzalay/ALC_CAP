@@ -24,6 +24,10 @@ data_dir    = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/derivatives"
 brain_mask  = "/media/ozgun/Bigboy/CAP-HMM/Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz"
 TR          = 0.8
 TASK_NAME   = "unpredictablethreat"
+# Runs 1-4 only, deliberately. 30 of the 96 subjects (ALC2131 onward) also have a
+# run-5, but it is a different manipulation — its events are exclusively
+# Surprise{Cue,Fear,Neutral}, which appear nowhere in runs 1-4. Including it would
+# mix a separate condition into the HMM for under a third of the sample.
 TASK_RUNS   = ["1", "2", "3", "4"]
 SPACE       = "MNI152NLin2009cAsym"
 OUTPUT      = "Results/time_series_task.npy"

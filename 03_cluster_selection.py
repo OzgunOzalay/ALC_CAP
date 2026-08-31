@@ -9,10 +9,13 @@ Run this script first, inspect the saved plots, then set k_states
 in 04_hmm_dynamics.py accordingly.
 
 Input:  time_series_task.npy
-Output: ray_turi_vs_k.png, davies_bouldin_vs_k.png
+Output: ray_turi_vs_k.png, davies_bouldin_vs_k.png,
+        cluster_selection_scores.csv  (k vs both indices, so the K choice made in
+                                       step 4 can be justified against numbers)
 """
 
 import numpy as np
+import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -124,3 +127,15 @@ plt.tight_layout()
 plt.savefig("Results/davies_bouldin_vs_k.png", dpi=300, bbox_inches="tight")
 plt.close()
 print("Saved Results/davies_bouldin_vs_k.png")
+
+# ── Score table ───────────────────────────────────────────────────────────────
+scores = pd.DataFrame({
+    "k":               list(K_RANGE),
+    "ray_turi":        rt_scores,
+    "davies_bouldin":  db_scores,
+})
+scores.to_csv("Results/cluster_selection_scores.csv", index=False)
+print("Saved Results/cluster_selection_scores.csv")
+print(scores.to_string(index=False))
+print(f"\nMinimum Ray-Turi at k={scores.loc[scores.ray_turi.idxmin(), 'k']}, "
+      f"minimum Davies-Bouldin at k={scores.loc[scores.davies_bouldin.idxmin(), 'k']}")

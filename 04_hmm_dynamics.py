@@ -257,6 +257,7 @@ state_index_dict_task = defaultdict(dict)   # {subj_idx: {run_id: [states]}}
 frame_subj_idx    = []   # integer subject index for every frame
 frame_conditions  = []   # condition string for every frame
 n_events_missing  = 0
+runs_missing_events = defaultdict(list)   # {subj_id: [run_ids without events.tsv]}
 
 offset = 0
 for seq_meta, seq_len in zip(subj_run_meta, lengths):
@@ -278,6 +279,7 @@ for seq_meta, seq_len in zip(subj_run_meta, lengths):
     else:
         cond_labels = np.full(seq_len, "unknown", dtype=object)
         n_events_missing += 1
+        runs_missing_events[str(subj_id)].append(run_id)
 
     frame_conditions.extend(cond_labels.tolist())
     offset += seq_len
@@ -287,6 +289,22 @@ frame_conditions = np.array(frame_conditions, dtype=object)
 
 if n_events_missing > 0:
     print(f"  NOTE: {n_events_missing} run(s) had no events file — labeled as 'unknown'")
+    # Subjects missing *every* run's events file contribute nothing to the
+    # per-condition OCR arrays, so name them explicitly rather than just counting runs.
+    n_runs_per_subj = {str(sid): len(list(rl))
+                       for sid, rl in zip(meta_subject_ids, meta_run_ids)}
+    fully_missing = sorted(sid for sid, runs in runs_missing_events.items()
+                           if len(runs) == n_runs_per_subj[sid])
+    partly_missing = sorted(sid for sid, runs in runs_missing_events.items()
+                            if len(runs) < n_runs_per_subj[sid])
+    print(f"  NOTE: {len(fully_missing)} subject(s) have NO events file for any run and "
+          f"are absent from every per-condition OCR array:")
+    for sid in fully_missing:
+        print(f"          {sid}")
+    if partly_missing:
+        print(f"  NOTE: {len(partly_missing)} subject(s) missing events for some runs only:")
+        for sid in partly_missing:
+            print(f"          {sid}  runs {runs_missing_events[sid]}")
 print(f"  Decoded {n_subj} subjects.")
 print(f"  Example subject 0: "
       f"{sum(len(v) for v in state_index_dict_task[0].values())} frames across "
@@ -325,13 +343,18 @@ for cond in all_conditions:
 # ── Dwell times ───────────────────────────────────────────────────────────────
 print("\n=== Dwell Times ===")
 dwell_task = compute_dwell_times(state_index_dict_task, K_STATES)
+# A state a subject never entered has no dwell time — NaN, not 0. Coding it as
+# 0 would read as "entered, for zero TRs" and drag the group mean down.
 dwell_array = np.array([
-    [np.mean(dwell_task[s].get(st, [0])) for st in range(K_STATES)]
+    [np.mean(dwell_task[s][st]) if dwell_task[s].get(st) else np.nan
+     for st in range(K_STATES)]
     for s in range(n_subj)
 ])   # shape: (n_subj, K_STATES), units: TRs
 for st in range(K_STATES):
     vals = dwell_array[:, st]
-    print(f"  State {st}: {vals.mean():.2f} ± {vals.std(ddof=1):.2f} TRs")
+    n_never = int(np.isnan(vals).sum())
+    never = f"  ({n_never} subj never entered)" if n_never else ""
+    print(f"  State {st}: {np.nanmean(vals):.2f} ± {np.nanstd(vals, ddof=1):.2f} TRs{never}")
 
 # ── Transition matrices ───────────────────────────────────────────────────────
 print("\n=== Transition Matrices ===")
