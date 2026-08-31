@@ -11,6 +11,21 @@ of brain states, characterizes brain-state dynamics (HMM: OCR, dwell time,
 transition matrices, trajectory entropy), and tests for HC vs EA group
 differences in state occupancy and stimulus-condition responses.
 
+## Current state (2026-08-31)
+
+Analysis sample **n=88** (96 extracted, 8 dropped for <75% frame retention, all
+EA). Model `y ~ Age + mean_fd + Group + Sex + Group:Sex`. 11 of 123 tests
+survive within-family BH-FDR; **0 survive global FDR** (min q=0.14). Events
+coverage is complete, so per-condition analyses are on the same n=88.
+`Results/` is current — after the last data change the re-run order was
+`04` → `05` → `06`; `01`–`03` were unaffected.
+
+Unsettled, do not assume a decision has been made: whether to report K=4 as
+four states or two bipolar axes; how to frame the Fear-vs-Neutral null; whether
+within-family FDR is the criterion to publish on; and whether the run-5
+Surprise condition gets its own analysis. See the "Where things stand" section
+of `README.md` for the fuller list.
+
 ## Environment
 
 Python >= 3.11. Install dependencies:

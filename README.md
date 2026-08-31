@@ -12,6 +12,45 @@ AUD patients). EA is an abstinence stage, not a childhood-adversity variable.
 
 ---
 
+## Where things stand — 2026-08-31
+
+**Analysis sample:** n = 88. 96 subjects survive time-series extraction; 8 are
+dropped for retaining under 75 % of frames after motion scrubbing (all 8 are EA
+— see the motion note under Step 05). Stimulus-timing coverage is complete, so
+the per-condition analyses use the same n = 88 as the overall measures.
+
+**Model:** `y ~ Age + mean_fd + Group + Sex + Group:Sex`, references HC and
+Female, Benjamini-Hochberg FDR reported both within-family and globally.
+
+**Result:** 11 of 123 tests survive within-family FDR; **none survives FDR
+across all tests at once** (minimum q = 0.14). EA occupy the two global
+co-activation states less and the two vmPFC/insula opposition states more than
+HC; all four overall-occupancy Group tests clear family FDR (q = .008–.021).
+Per-condition tests clear nothing (minimum q = 0.055). Read
+`Results/group_stats_summary.txt` for the full report.
+
+**Outputs are current.** After the last data change, scripts were re-run in the
+order `04` → `05` → `06`; steps `01`–`03` were unaffected. Note `Results/` and
+`Atlas/` are gitignored, so a fresh clone starts with no outputs and no atlas —
+rebuild the atlas and run from Step 01.
+
+**Open questions, not yet settled:**
+
+1. `K_STATES = 4` is a judgment call — both cluster indices minimise at k = 2,
+   and the fitted solution is two bipolar axes rather than four independent
+   states (see the caveat under Step 03). Report as two axes, or refit at k = 2?
+2. Fear vs Neutral is essentially null (best p = 0.027 uncorrected across 12
+   contrasts) while task vs baseline is very strong (State 0 t = +9.96). For a
+   fear-learning study that null is the headline and needs a framing decision.
+3. Group × Sex interactions rest on 13 EA females after exclusions — the most
+   fragile numbers in the set.
+4. Whether within-family FDR is the criterion to report, given nothing survives
+   global correction.
+5. The Surprise condition (run 5, 30 subjects) is untouched — a separate
+   analysis if wanted.
+
+---
+
 ## Dependencies
 
 Python >= 3.11
