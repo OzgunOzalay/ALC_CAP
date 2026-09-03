@@ -12,7 +12,7 @@ AUD patients). EA is an abstinence stage, not a childhood-adversity variable.
 
 ---
 
-## Where things stand — 2026-08-31
+## Where things stand — 2026-09-03
 
 **Analysis sample:** n = 88. 96 subjects survive time-series extraction; 8 are
 dropped for retaining under 75 % of frames after motion scrubbing (all 8 are EA
@@ -22,12 +22,18 @@ the per-condition analyses use the same n = 88 as the overall measures.
 **Model:** `y ~ Age + mean_fd + Group + Sex + Group:Sex`, references HC and
 Female, Benjamini-Hochberg FDR reported both within-family and globally.
 
-**Result:** 11 of 123 tests survive within-family FDR; **none survives FDR
-across all tests at once** (minimum q = 0.14). EA occupy the two global
+**Result:** 11 of 195 tests survive within-family FDR; **none survives FDR
+across all tests at once**. (The family grew from 123 when the condition
+contrasts were added — survivors did not change.) EA occupy the two global
 co-activation states less and the two vmPFC/insula opposition states more than
 HC; all four overall-occupancy Group tests clear family FDR (q = .008–.021).
-Per-condition tests clear nothing (minimum q = 0.055). Read
-`Results/group_stats_summary.txt` for the full report.
+Per-condition tests clear nothing (minimum q = 0.055). Of the 24
+condition-effect contrasts, only Task vs Baseline survives FDR — strongly, in
+every state (State 0 t = +9.69, dz = +1.03); no threat or uncertainty contrast
+does. Read `Results/group_stats_summary.txt` for the full report.
+
+**A K = 6 comparison run lives in `Results_K6/`.** It does not resolve the
+K question — see open question 1 below.
 
 **Outputs are current.** After the last data change, scripts were re-run in the
 order `04` → `05` → `06`; steps `01`–`03` were unaffected. Note `Results/` and
@@ -39,13 +45,25 @@ rebuild the atlas and run from Step 01.
 1. `K_STATES = 4` is a judgment call — both cluster indices minimise at k = 2,
    and the fitted solution is two bipolar axes rather than four independent
    states (see the caveat under Step 03). Report as two axes, or refit at k = 2?
-2. Fear vs Neutral is essentially null (best p = 0.027 uncorrected across 12
-   contrasts) while task vs baseline is very strong (State 0 t = +9.96). For a
-   fear-learning study that null is the headline and needs a framing decision.
+   **Raising K is not a way out:** the K = 6 run in `Results_K6/` gives *three*
+   antipodal pairs (r = −1.00, −0.99, −0.98), so the pairing is a property of
+   the fit rather than of K = 4. Dwell times also fall (3.14 → 2.50 TRs) and
+   still nothing survives global FDR.
+2. Threat content is null. Of the 24 within-subject condition-effect tests in
+   `group_stats_contrasts.csv`, only **Task vs Baseline** survives BH-FDR, and
+   it does so overwhelmingly (State 0 t = +9.69, dz = +1.03, q < 0.001, all
+   four states). The best threat contrast is FearCue − NeutralCue in State 0 at
+   p = 0.026 uncorrected, q = 0.13; the two uncertainty contrasts (UnknownCue
+   vs FearCue / NeutralCue) do not reach even nominal significance in any state
+   (best p = 0.061). So the network separates stimulation from rest far better
+   than threat from safety. For a fear-learning study that null is the headline
+   and needs a framing decision.
 3. Group × Sex interactions rest on 13 EA females after exclusions — the most
    fragile numbers in the set.
 4. Whether within-family FDR is the criterion to report, given nothing survives
-   global correction.
+   global correction — and whether the contrast group-tests belong in the
+   global family at all. They are currently folded in, which is what grew it
+   from 123 to 195 tests.
 5. The Surprise condition (run 5, 30 subjects) is untouched — a separate
    analysis if wanted.
 
@@ -234,7 +252,12 @@ HRF_MAX      = 9.0   # seconds — end of HRF labeling window after event onset
 - `hmm_results.npz` — overall OCR, per-subject dwell times, per-subject
   transition matrices, mean transition matrix, entropy scalar and matrix,
   plus per-condition OCR arrays (`ocr_cond_FearImage`,
-  `ocr_cond_NeutralImage`, `ocr_cond_baseline`, etc.)
+  `ocr_cond_NeutralImage`, `ocr_cond_baseline`, etc.), and
+  `state_counts_cond` — raw frame counts per subject x condition x state, with
+  the condition order in `count_conditions`. The OCR arrays are proportions
+  *within* each condition, so they cannot be recombined into a coarser grouping
+  (all task frames vs baseline, say); the counts can. A built-in assertion
+  checks they reconcile against the decoded frame total.
 
 ---
 
@@ -441,7 +464,7 @@ What has to be re-run depends on what you changed:
 | You changed | Re-run |
 |-------------|--------|
 | The atlas (`Atlas/make_roi15_atlas.py`) or any Step 1 config | Everything, `01` onward |
-| `K_STATES` in `04` | `04`, `05`, `06` |
+| `K_STATES` (or `CAPHMM_K`) in `04` | `04`, `05`, `06` |
 | The statistical model, QC thresholds or FDR settings in `05` | `05` only |
 | Plot styling in `06` | `06` only |
 
@@ -451,6 +474,22 @@ fixed (`KMEANS_SEED = 42`, `HMM_SEED = 1`), so re-running `04` on unchanged
 inputs reproduces the same state solution to floating-point precision — worth
 verifying against the previous `hmm_results.npz` if you touch that script, since
 a changed state ordering would silently invalidate every downstream label.
+
+### Running an alternative K side by side
+
+`04`-`06` read `CAPHMM_K` and `CAPHMM_RESULTS` from the environment (defaults
+`4` and `Results`), so a different K can be run without disturbing the primary
+analysis. Steps `01`-`02` do not depend on K; their outputs are read from
+`CAPHMM_INPUT` (default `Results`).
+
+```bash
+CAPHMM_K=6 CAPHMM_RESULTS=Results_K6 python 04_hmm_dynamics.py
+CAPHMM_RESULTS=Results_K6 python 05_group_stats.py
+CAPHMM_RESULTS=Results_K6 python 06_state_characterization.py
+```
+
+Add any new results directory to `.gitignore` — no analysis outputs are
+committed.
 
 ---
 

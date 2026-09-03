@@ -11,20 +11,27 @@ of brain states, characterizes brain-state dynamics (HMM: OCR, dwell time,
 transition matrices, trajectory entropy), and tests for HC vs EA group
 differences in state occupancy and stimulus-condition responses.
 
-## Current state (2026-08-31)
+## Current state (2026-09-03)
 
 Analysis sample **n=88** (96 extracted, 8 dropped for <75% frame retention, all
-EA). Model `y ~ Age + mean_fd + Group + Sex + Group:Sex`. 11 of 123 tests
-survive within-family BH-FDR; **0 survive global FDR** (min q=0.14). Events
-coverage is complete, so per-condition analyses are on the same n=88.
-`Results/` is current — after the last data change the re-run order was
-`04` → `05` → `06`; `01`–`03` were unaffected.
+EA). Model `y ~ Age + mean_fd + Group + Sex + Group:Sex`. 11 of 195 tests
+survive within-family BH-FDR; **0 survive global FDR**. Events coverage is
+complete, so per-condition analyses are on the same n=88. `Results/` is current
+and holds the **K=4** analysis of record; `Results_K6/` holds a K=6 comparison
+run. Re-run order after a data change is `04` → `05` → `06`; `01`–`03` are
+unaffected by K.
+
+Of the 24 within-subject condition-effect tests, only **Task vs Baseline**
+survives FDR (State 0 t=+9.69, dz=+1.03). No threat or uncertainty contrast
+does, and the uncertainty ones miss even nominal p<0.05.
 
 Unsettled, do not assume a decision has been made: whether to report K=4 as
-four states or two bipolar axes; how to frame the Fear-vs-Neutral null; whether
-within-family FDR is the criterion to publish on; and whether the run-5
-Surprise condition gets its own analysis. See the "Where things stand" section
-of `README.md` for the fuller list.
+four states or two bipolar axes (K=6 does not resolve it — it gives three
+axes); how to frame the threat-vs-safety null; whether within-family FDR is the
+criterion to publish on; whether contrast group-tests belong in the global FDR
+family (they are currently folded in, which grew it from 123 to 195); and
+whether the run-5 Surprise condition gets its own analysis. See the "Where
+things stand" section of `README.md` for the fuller list.
 
 ## Environment
 
@@ -133,6 +140,44 @@ Note the tested entropy scalar is the **un**normalised trajectory entropy
 
 Measures tested: overall OCR, dwell time, trajectory entropy (scalar),
 per-condition OCR (FearCue, FearImage, NeutralCue, NeutralImage, etc.).
+
+**Within-subject condition contrasts** (`CONTRASTS`) are tested separately from
+the per-condition OCR. Three threat-vs-safety pairs (FearCue-NeutralCue,
+FearImage-NeutralImage, UnknownFear-UnknownNeutral) and two uncertainty pairs
+(UnknownCue-FearCue, UnknownCue-NeutralCue). Each gets two distinct tests:
+the **condition effect** (one-sample t on the paired difference, pooled over
+group, no covariates — its own BH family in `group_stats_contrasts.csv`) and
+the **group effect** (the standard model on the difference score, folded into
+the usual q_family/q_global families, in `group_stats_contrasts_group.csv`).
+Note that adding these raised the global-FDR family from 123 to 183 tests.
+
+Task vs Baseline is also tested, rebuilt from the `state_counts_cond` frame
+counts saved by `04_hmm_dynamics.py`. Pooling all task frames (frame-weighted)
+gives State 0 t = +9.69; an earlier ad-hoc figure of t = +9.96 came from an
+*unweighted* mean of the seven per-condition OCRs, which over-weights the rarer
+conditions. The frame-weighted value is the one that matches the stated
+contrast.
+
+## Running an alternative K
+
+`04`-`06` read `CAPHMM_K` and `CAPHMM_RESULTS` from the environment, defaulting
+to `4` and `Results`. Time series (steps `01`-`02`) do not depend on K and are
+always read from `CAPHMM_INPUT` (default `Results`), so an alternative K needs
+only `04` onward:
+
+```bash
+CAPHMM_K=6 CAPHMM_RESULTS=Results_K6 python 04_hmm_dynamics.py
+CAPHMM_RESULTS=Results_K6 python 05_group_stats.py
+CAPHMM_RESULTS=Results_K6 python 06_state_characterization.py
+```
+
+**K=6 does not escape the mirror-pair problem.** Fitted at K=6 the solution is
+*three* antipodal pairs (S2/S4 r = -1.00, S1/S3 r = -0.99, S0/S5 r = -0.98),
+exactly analogous to K=4's two. The pairing is a property of the fit, not of
+K=4, so raising K buys more axes rather than more independent states. Dwell
+times also fall (2.50 vs 3.14 TRs mean), i.e. the extra states are less stable.
+`Results_K6/` holds the full K=6 outputs for comparison; `Results/` remains
+K=4 and is the primary analysis.
 
 Key output: `group_stats_summary.txt` — human-readable report with all
 significant findings plus descriptions of every output file and plot.

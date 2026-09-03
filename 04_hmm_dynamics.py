@@ -30,11 +30,20 @@ from scipy.stats import zscore
 from hmmlearn import hmm
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-INPUT        = "Results/time_series_task.npy"
-META_INPUT   = "Results/time_series_task_meta.npz"
+# Output directory and K are overridable from the environment so an alternative
+# K can be run side by side without clobbering the primary results:
+#   CAPHMM_K=6 CAPHMM_RESULTS=Results_K6 python 04_hmm_dynamics.py
+# Time series (steps 01-02) do not depend on K, so they are always read from
+# INPUT_DIR, which stays "Results" unless overridden separately.
+INPUT_DIR    = os.environ.get("CAPHMM_INPUT", "Results")
+RESULTS_DIR  = os.environ.get("CAPHMM_RESULTS", "Results")
+os.makedirs(RESULTS_DIR, exist_ok=True)
+
+INPUT        = f"{INPUT_DIR}/time_series_task.npy"
+META_INPUT   = f"{INPUT_DIR}/time_series_task_meta.npz"
 BIDS_RAW_DIR = "/media/ozgun/Bigboy/CAP-HMM/CAP_Data/Subjects"   # raw BIDS containing *_events.tsv
 TASK_NAME    = "unpredictablethreat"
-K_STATES     = 4      # ← set based on 03_cluster_selection.py plots
+K_STATES     = int(os.environ.get("CAPHMM_K", 4))   # ← from 03_cluster_selection.py plots
 HMM_ITER     = 200
 HMM_SEED     = 1
 # HRF labeling window: a frame at time t is labeled with event E if
@@ -322,6 +331,13 @@ print("\n=== Per-condition State Occupancy Rates ===")
 known_conditions = sorted({c for c in frame_conditions if c not in ("baseline", "unknown")})
 all_conditions   = known_conditions + ["baseline"]
 
+# Raw frame counts per subject × condition × state. The per-condition OCR
+# arrays are proportions *within* each condition, so they cannot be recombined
+# into a coarser grouping (e.g. all task frames vs baseline) without the counts
+# that produced them — hence saving the counts alongside.
+count_conditions = all_conditions + ["unknown"]
+state_counts_cond = np.zeros((n_subj, len(count_conditions), K_STATES), dtype=np.int64)
+
 condition_ocr = {}
 for cond in all_conditions:
     ocr_arr = np.full((n_subj, K_STATES), np.nan)
@@ -331,6 +347,7 @@ for cond in all_conditions:
             continue
         counts = np.bincount(state_seq[mask], minlength=K_STATES)
         ocr_arr[subj_idx] = counts / counts.sum()
+        state_counts_cond[subj_idx, count_conditions.index(cond)] = counts
     condition_ocr[cond] = ocr_arr
     valid = ~np.all(np.isnan(ocr_arr), axis=1)
     if valid.sum() == 0:
@@ -339,6 +356,27 @@ for cond in all_conditions:
     for i in range(K_STATES):
         vals = ocr_arr[valid, i]
         print(f"    State {i}: {vals.mean():.3f} ± {vals.std():.3f}")
+
+# "unknown" frames belong to runs with no events file. They are excluded from
+# every condition above, so count them separately to keep the rows reconcilable
+# against each subject's total frame count.
+for subj_idx in range(n_subj):
+    mask = (frame_subj_idx == subj_idx) & (frame_conditions == "unknown")
+    if mask.sum():
+        state_counts_cond[subj_idx, count_conditions.index("unknown")] = \
+            np.bincount(state_seq[mask], minlength=K_STATES)
+
+_tot = state_counts_cond.sum(axis=(1, 2))
+_task_idx = [count_conditions.index(c) for c in known_conditions]
+_base_idx = count_conditions.index("baseline")
+print(f"\n  Frame counts saved: {len(count_conditions)} conditions × {K_STATES} states")
+print(f"    total labelled frames = {_tot.sum():,}  "
+      f"(task {state_counts_cond[:, _task_idx].sum():,}, "
+      f"baseline {state_counts_cond[:, _base_idx].sum():,}, "
+      f"unknown {state_counts_cond[:, count_conditions.index('unknown')].sum():,})")
+assert _tot.sum() == len(state_seq), (
+    f"frame counts ({_tot.sum()}) do not reconcile with decoded frames "
+    f"({len(state_seq)})")
 
 # ── Dwell times ───────────────────────────────────────────────────────────────
 print("\n=== Dwell Times ===")
@@ -371,9 +409,9 @@ ax.set_title("Mean Task Transition Matrix")
 ax.set_xlabel("To State")
 ax.set_ylabel("From State")
 plt.tight_layout()
-plt.savefig("Results/Trans_task_mean.svg", format="svg", dpi=300, bbox_inches="tight")
+plt.savefig(f"{RESULTS_DIR}/Trans_task_mean.svg", format="svg", dpi=300, bbox_inches="tight")
 plt.close()
-print("  Saved Results/Trans_task_mean.svg")
+print(f"  Saved {RESULTS_DIR}/Trans_task_mean.svg")
 
 # ── Trajectory entropy ────────────────────────────────────────────────────────
 print("\n=== Trajectory Entropy ===")
@@ -394,13 +432,13 @@ ax.set_title("Mean Normalized Trajectory Entropy (Task)")
 ax.set_xlabel("To State")
 ax.set_ylabel("From State")
 plt.tight_layout()
-plt.savefig("Results/Entropy_task_mean.svg", format="svg", dpi=300, bbox_inches="tight")
+plt.savefig(f"{RESULTS_DIR}/Entropy_task_mean.svg", format="svg", dpi=300, bbox_inches="tight")
 plt.close()
-print("  Saved Results/Entropy_task_mean.svg")
+print(f"  Saved {RESULTS_DIR}/Entropy_task_mean.svg")
 
 # ── Save results ──────────────────────────────────────────────────────────────
 np.savez(
-    "Results/hmm_results.npz",
+    f"{RESULTS_DIR}/hmm_results.npz",
     ocr=task_array,
     dwell_times=dwell_array,
     trans_subj=trans_array,
@@ -409,7 +447,11 @@ np.savez(
     entropy_matrix=mean_H,
     hmm_means=model.means_,
     hmm_covars=model.covars_,
+    state_counts_cond=state_counts_cond,
+    count_conditions=np.array(count_conditions, dtype=object),
     **{f"ocr_cond_{cond}": arr for cond, arr in condition_ocr.items()},
 )
 print("\nSaved hmm_results.npz")
 print(f"  Per-condition OCR keys: {['ocr_cond_' + c for c in all_conditions]}")
+print(f"  state_counts_cond: {state_counts_cond.shape} "
+      f"(subject × condition × state), condition order in count_conditions")

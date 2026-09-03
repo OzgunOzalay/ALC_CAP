@@ -31,8 +31,9 @@ from nilearn import image, plotting, datasets
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 ATLAS_NII  = "Atlas/atlas_roi15_MNI152NLin2009cAsym_2mm.nii.gz"
 LABELS_CSV = "Atlas/atlas_roi15_labels.csv"
-HMM_FILE   = "Results/hmm_results.npz"
-RESULTS    = "Results"
+RESULTS    = os.environ.get("CAPHMM_RESULTS", "Results")
+HMM_FILE   = f"{RESULTS}/hmm_results.npz"
+os.makedirs(RESULTS, exist_ok=True)
 
 NETWORK_ORDER = [
     "Amygdala", "BNST", "Striatal", "Hippocampus",

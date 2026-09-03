@@ -52,11 +52,14 @@ Outputs (all in Results/):
   heatmap_ocr_cond_Group_tstat.svg       per-condition × state, Group effect
   heatmap_ocr_cond_Sex_tstat.svg         per-condition × state, Sex effect
   heatmap_ocr_cond_GroupxSex_tstat.svg   per-condition × state, interaction
+  group_stats_contrasts.csv         within-subject condition contrasts
+  group_stats_contrasts_group.csv   group differences in those contrasts
 """
 
 import os
 import numpy as np
 import pandas as pd
+from scipy import stats
 import statsmodels.formula.api as smf
 from statsmodels.stats.multitest import multipletests
 import matplotlib
@@ -65,10 +68,15 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-HMM_FILE    = "Results/hmm_results.npz"
-META_FILE   = "Results/time_series_task_meta.npz"
+# Overridable so an alternative K can be analysed into its own folder:
+#   CAPHMM_RESULTS=Results_K6 python 05_group_stats.py
+INPUT_DIR   = os.environ.get("CAPHMM_INPUT", "Results")
+RESULTS_DIR = os.environ.get("CAPHMM_RESULTS", "Results")
+os.makedirs(RESULTS_DIR, exist_ok=True)
+
+HMM_FILE    = f"{RESULTS_DIR}/hmm_results.npz"
+META_FILE   = f"{INPUT_DIR}/time_series_task_meta.npz"   # K-independent (step 01)
 COVARS_FILE = "Covars.csv"
-RESULTS_DIR = "Results"
 DERIV_DIR   = "CAP_Data/derivatives"          # for *_desc-confounds_timeseries.tsv
 TASK_NAME   = "unpredictablethreat"
 ALPHA       = 0.05          # uncorrected p threshold (secondary reporting)
@@ -80,6 +88,20 @@ CONDITIONS  = [
     "NeutralCue", "NeutralImage",
     "UnknownCue", "UnknownFear", "UnknownNeutral",
     "baseline",
+]
+
+# Within-subject condition contrasts, as (A, B) -> occupancy in A minus in B.
+# Two families:
+#   threat vs safety  — matched trial types, differing only in threat content
+#   uncertainty       — the unpredictable cue against each predictable cue
+# Both are paired differences, so every subject acts as their own control and
+# Age/Sex/Group drop out of the condition effect itself.
+CONTRASTS = [
+    ("FearCue",     "NeutralCue",     "threat"),
+    ("FearImage",   "NeutralImage",   "threat"),
+    ("UnknownFear", "UnknownNeutral", "threat"),
+    ("UnknownCue",  "FearCue",        "uncertainty"),
+    ("UnknownCue",  "NeutralCue",     "uncertainty"),
 ]
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -219,6 +241,37 @@ def to_long(glm_results, arr_raw, df_subj, state_labels, measure, condition=""):
                 "beta": row.beta, "t": row.t, "p": row.p, "n": row.n,
                 **cell_means(arr_raw, df_subj, st),
             })
+    return rows
+
+
+def contrast_condition_effect(diff, state_labels, a, b, family):
+    """One-sample test that the paired difference A-B is non-zero.
+
+    This is the condition effect itself — does occupancy shift between the two
+    conditions, pooling over Group and Sex. Because it is a within-subject
+    difference, no covariates enter: each subject is their own control.
+    Group differences in the same contrast are tested separately, by the usual
+    OLS on the difference score.
+    """
+    rows = []
+    for st in range(diff.shape[1]):
+        d  = diff[:, st]
+        ok = ~np.isnan(d)
+        if ok.sum() < 10:
+            rows.append(dict(Contrast=f"{a} - {b}", Family=family,
+                             State=state_labels[st], state_idx=st,
+                             mean_diff_pp=np.nan, t=np.nan, p=np.nan,
+                             cohen_dz=np.nan, n=int(ok.sum())))
+            continue
+        d = d[ok]
+        t, pval = stats.ttest_1samp(d, 0.0)
+        rows.append(dict(
+            Contrast=f"{a} - {b}", Family=family,
+            State=state_labels[st], state_idx=st,
+            mean_diff_pp=float(d.mean() * 100),   # occupancy is a proportion
+            t=float(t), p=float(pval),
+            cohen_dz=float(d.mean() / d.std(ddof=1)) if d.std(ddof=1) > 0 else np.nan,
+            n=int(ok.sum())))
     return rows
 
 
@@ -463,6 +516,70 @@ for cond in CONDITIONS:
     master_rows += to_long(glm_c, arr_c, df_subj, state_labels,
                            f"OCR_{cond}", condition=cond)
 
+# ── Within-subject condition contrasts ────────────────────────────────────────
+# Two questions per contrast, kept separate because they are different
+# hypotheses on the same difference score:
+#   1. condition effect  — is A-B non-zero at all? (one-sample t, no covariates)
+#   2. group effect      — does A-B differ HC vs EA? (the usual OLS)
+print("\n=== Within-subject condition contrasts ===")
+contrast_rows = []
+
+# Task vs baseline. Occupancy across ALL task frames cannot be recovered from
+# the per-condition OCR arrays (each is a proportion within its own condition),
+# so it is rebuilt from the raw frame counts saved by 04_hmm_dynamics.py.
+if "state_counts_cond" in r:
+    cnames = [str(x) for x in r["count_conditions"]]
+    task_i = [i for i, c in enumerate(cnames) if c not in ("baseline", "unknown")]
+    base_i = cnames.index("baseline")
+    C = r["state_counts_cond"][pipe_idx]
+
+    def _ocr(counts):
+        tot = counts.sum(axis=1, keepdims=True)
+        return np.divide(counts, tot, out=np.full(counts.shape, np.nan, float),
+                         where=tot > 0)
+
+    diff_tb = _ocr(C[:, task_i].sum(axis=1)) - _ocr(C[:, base_i])
+    contrast_rows += contrast_condition_effect(
+        diff_tb, state_labels, "Task", "Baseline", "task")
+    glm_tb = run_glm_per_state(diff_tb, df_subj)
+    glm_store["Contrast_Task-Baseline"] = (glm_tb, diff_tb)
+    master_rows += to_long(glm_tb, diff_tb, df_subj, state_labels,
+                           "Contrast_Task-Baseline", condition="Task - Baseline")
+    print(f"  Task - Baseline  (task, n={int((~np.isnan(diff_tb)).all(axis=1).sum())})")
+else:
+    print("  SKIP: Task - Baseline (no state_counts_cond; re-run 04_hmm_dynamics.py)")
+
+for a, b, family in CONTRASTS:
+    ka, kb = f"ocr_cond_{a}", f"ocr_cond_{b}"
+    if ka not in r or kb not in r:
+        print(f"  SKIP: {a} - {b} (missing per-condition OCR)")
+        continue
+    diff = r[ka][pipe_idx] - r[kb][pipe_idx]
+
+    contrast_rows += contrast_condition_effect(diff, state_labels, a, b, family)
+
+    glm_d = run_glm_per_state(diff, df_subj)
+    glm_store[f"Contrast_{a}-{b}"] = (glm_d, diff)
+    master_rows += to_long(glm_d, diff, df_subj, state_labels,
+                           f"Contrast_{a}-{b}", condition=f"{a} - {b}")
+    n_ok = int((~np.isnan(diff)).all(axis=1).sum())
+    print(f"  {a} - {b}  ({family}, n={n_ok})")
+
+# The condition effect is its own hypothesis family — separate from the
+# Group/Sex families in `master`, so it gets its own BH correction.
+contrast_tbl = pd.DataFrame(contrast_rows)
+if len(contrast_tbl):
+    ok = contrast_tbl["p"].notna()
+    contrast_tbl["q_contrast"] = np.nan
+    contrast_tbl.loc[ok, "q_contrast"] = multipletests(
+        contrast_tbl.loc[ok, "p"], alpha=FDR_ALPHA, method="fdr_bh")[1]
+    n_c_nom = int((contrast_tbl["p"] < ALPHA).sum())
+    n_c_fdr = int((contrast_tbl["q_contrast"] < FDR_ALPHA).sum())
+    print(f"  {int(ok.sum())} condition-effect tests: "
+          f"{n_c_nom} nominal p<{ALPHA}, {n_c_fdr} survive BH-FDR")
+else:
+    n_c_nom = n_c_fdr = 0
+
 # ── FDR ───────────────────────────────────────────────────────────────────────
 print("\n=== Multiple-comparison correction ===")
 master = add_fdr(pd.DataFrame(master_rows))
@@ -500,6 +617,18 @@ cond_tbl = master[master.Measure.str.startswith("OCR_")
 cond_tbl[["Condition"] + _CSV_COLS].to_csv(
     f"{RESULTS_DIR}/group_stats_ocr_cond.csv", index=False)
 print(f"  Saved {RESULTS_DIR}/group_stats_ocr_cond.csv  ({len(cond_tbl)} rows)")
+
+if len(contrast_tbl):
+    contrast_tbl.drop(columns=["state_idx"]).to_csv(
+        f"{RESULTS_DIR}/group_stats_contrasts.csv", index=False)
+    print(f"  Saved {RESULTS_DIR}/group_stats_contrasts.csv  "
+          f"({len(contrast_tbl)} rows)")
+
+    ctr_grp = master[master.Measure.str.startswith("Contrast_")]
+    ctr_grp[["Measure", "Condition"] + _CSV_COLS].to_csv(
+        f"{RESULTS_DIR}/group_stats_contrasts_group.csv", index=False)
+    print(f"  Saved {RESULTS_DIR}/group_stats_contrasts_group.csv  "
+          f"({len(ctr_grp)} rows)")
 
 pd.DataFrame(sens_rows).to_csv(
     f"{RESULTS_DIR}/group_stats_motion_sensitivity.csv", index=False)
@@ -613,6 +742,30 @@ else:
         lines.append(f"  {eff}:")
         lines += [_fmt(row) for row in rows.itertuples()]
 
+if len(contrast_tbl):
+    lines += [
+        "",
+        "── CONDITION CONTRASTS (within-subject, pooled over group) " + "─" * (W - 59),
+        f"  {int(contrast_tbl['p'].notna().sum())} tests  |  "
+        f"{n_c_nom} nominal p<{ALPHA}  |  {n_c_fdr} survive BH-FDR q<{FDR_ALPHA}",
+        "  Paired difference in occupancy; positive = more occupancy in the",
+        "  first-named condition. Effect sizes are Cohen's dz.",
+        "",
+    ]
+    for fam in ["task", "threat", "uncertainty"]:
+        rows_f = contrast_tbl[(contrast_tbl.Family == fam)].sort_values("p")
+        if not len(rows_f):
+            continue
+        lines.append(f"  {fam}:")
+        for row in rows_f.head(4).itertuples():
+            q = ("q=  n/a" if pd.isna(row.q_contrast)
+                 else f"q={row.q_contrast:.3f}")
+            lines.append(
+                f"    {row.Contrast:<32} {row.State:<9} "
+                f"Δ={row.mean_diff_pp:+.2f}pp  t={row.t:+.3f}  "
+                f"p={row.p:.4f}  {q}  dz={row.cohen_dz:+.2f}")
+        lines.append("")
+
 lines += [
     "",
     "── SECONDARY: nominally significant, uncorrected " + "─" * (W - 49),
@@ -679,6 +832,20 @@ lines += [
     "  group_stats_entropy.csv",
     "    Same structure (one row per effect; State column = 'Entropy').",
     f"    Outlier exclusions: {entropy_exclusions if entropy_exclusions else 'none'}",
+    "",
+    "  group_stats_contrasts.csv",
+    "    Within-subject condition contrasts, pooled over group: the paired",
+    "    difference in occupancy between two conditions, one-sample t-test.",
+    "    Columns: Contrast, Family, State, mean_diff_pp, t, p, q_contrast,",
+    "    cohen_dz, n. q_contrast is BH-FDR across this table only — it is a",
+    "    different hypothesis family from the Group/Sex tests and is NOT",
+    "    pooled with them.",
+    "    Positive mean_diff_pp = more occupancy in the first-named condition.",
+    "",
+    "  group_stats_contrasts_group.csv",
+    "    The same difference scores put through the standard model, i.e. does",
+    "    the contrast differ between HC and EA. Same columns as the other",
+    "    group tables; these rows ARE part of the q_family / q_global families.",
     "",
     "  group_stats_ocr_cond.csv",
     "    Per-condition OCR results. Extra column: Condition.",
